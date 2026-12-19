@@ -1,0 +1,135 @@
+# X-Ray Vision v2.0 Security Policy Profiles & MITRE ATT&CK Mappings
+# Profiles: strict | dev | ransomware_watch
+
+profiles:
+  strict:
+    description: "Zero-trust runtime policy. Flags sensitive reads, unexpected outbound IPs, and rapid deletions aggressively."
+    sensitive_paths:
+      critical:
+        - ".ssh"
+        - "id_rsa"
+        - "fake_id_rsa"
+        - "id_ed25519"
+        - "authorized_keys"
+        - ".env"
+        - "/etc/passwd"
+        - "/etc/shadow"
+        - "cookies"
+        - "Cookies"
+        - "Login Data"
+        - ".aws/credentials"
+        - ".kube/config"
+        - ".gnupg"
+      warning:
+        - "/etc/"
+        - "/var/log/"
+        - ".bashrc"
+        - ".profile"
+        - ".config/"
+        - "/proc/"
+    network:
+      allowed_ips: []
+      allowed_ports: []
+      suspicious_ports: [4444, 1337, 6667, 9001, 9999]
+      flag_unexpected_outbound: "CRITICAL"
+    processes:
+      critical_binaries: ["nc", "ncat", "netcat", "curl", "wget", "chmod", "shred", "vssadmin"]
+      warning_binaries: ["sh", "bash", "dash", "zsh", "python", "python3", "powershell", "echo"]
+    deletion_burst:
+      max_deletes: 3
+      window_seconds: 5
+      burst_severity: "CRITICAL"
+      single_delete_severity: "WARNING"
+
+  dev:
+    description: "Developer-friendly profile. Allows loopback traffic and routine temp cleanup while catching real secret leaks."
+    sensitive_paths:
+      critical:
+        - ".ssh"
+        - "id_rsa"
+        - "fake_id_rsa"
+        - "id_ed25519"
+        - "authorized_keys"
+        - ".env"
+        - "/etc/passwd"
+        - "/etc/shadow"
+        - "cookies"
+        - "Cookies"
+        - "Login Data"
+        - ".aws/credentials"
+        - ".kube/config"
+        - ".gnupg"
+      warning:
+        - "/etc/"
+        - ".config/"
+    network:
+      allowed_ips: ["127.0.0.1", "localhost"]
+      allowed_ports: [80, 443, 5050, 8000, 8080]
+      suspicious_ports: [4444, 1337, 6667, 9001, 9999]
+      flag_unexpected_outbound: "WARNING"
+    processes:
+      critical_binaries: ["nc", "ncat", "netcat", "shred", "vssadmin"]
+      warning_binaries: ["curl", "wget", "chmod", "sh", "bash", "dash", "zsh"]
+    deletion_burst:
+      max_deletes: 8
+      window_seconds: 5
+      burst_severity: "CRITICAL"
+      single_delete_severity: "INFO"
+
+  ransomware_watch:
+    description: "Heightened file-integrity profile. Triggers CRITICAL alerts on rapid deletion bursts (>=2 files in 5s) and credential harvesting."
+    sensitive_paths:
+      critical:
+        - ".ssh"
+        - "id_rsa"
+        - "fake_id_rsa"
+        - "id_ed25519"
+        - "authorized_keys"
+        - ".env"
+        - "/etc/passwd"
+        - "/etc/shadow"
+        - "cookies"
+        - "Cookies"
+        - "Login Data"
+        - ".aws/credentials"
+        - ".kube/config"
+        - ".gnupg"
+        - "Documents/"
+        - "Desktop/"
+      warning:
+        - "/etc/"
+        - "/var/log/"
+        - ".bashrc"
+        - ".profile"
+        - ".config/"
+        - "/proc/"
+        - "invoice"
+        - "README_RECOVER"
+    network:
+      allowed_ips: []
+      allowed_ports: []
+      suspicious_ports: [4444, 1337, 6667, 9001, 9999]
+      flag_unexpected_outbound: "CRITICAL"
+    processes:
+      critical_binaries: ["nc", "ncat", "netcat", "curl", "wget", "chmod", "shred", "vssadmin", "openssl"]
+      warning_binaries: ["sh", "bash", "dash", "zsh", "python", "python3", "powershell", "echo"]
+    deletion_burst:
+      max_deletes: 2
+      window_seconds: 5
+      burst_severity: "CRITICAL"
+      single_delete_severity: "WARNING"
+
+# MITRE ATT&CK technique enrichment map
+mitre_mappings:
+  ssh_keys: "T1552.004 Private Keys"
+  credentials: "T1552.001 Credentials In Files"
+  passwd_shadow: "T1003.008 /etc/passwd and /etc/shadow"
+  system_discovery: "T1082 System Information Discovery"
+  unix_shell: "T1059.004 Unix Shell"
+  ingress_transfer: "T1105 Ingress Tool Transfer"
+  impact_encrypt: "T1486 Data Encrypted for Impact"
+  c2_protocol: "T1071 Application Layer Protocol"
+  file_deletion: "T1070.004 File Deletion"
+
+# Dynamically added rules via Policy & Rule Studio
+custom_rules: []

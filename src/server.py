@@ -1,0 +1,613 @@
+"""Flask + Flask-SocketIO backend API and live event streamer for X-Ray Vision v2.0."""
+
+from __future__ import annotations
+
+import platform
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from flask import Flask, Response, jsonify, request, send_from_directory
+from flask_socketio import SocketIO, emit
+
+from src.collector import EventCollector, SCENARIOS, is_ebpf_available
+from src.controller import ProcessController
+from src.db import (
+    DEFAULT_DB_PATH,
+    FlightRecorderDB,
+    compute_session_diff,
+    get_clean_calculator_baseline,
+    get_infected_calculator_preset,
+)
+from src.rules import RuleStore
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+KERNEL_HOOK_SPECS = [
+    ("openat", "tracepoint:syscalls:sys_enter_openat", "tracepoint", "File open attempts (flags, path)"),
+    ("execve", "tracepoint:syscalls:sys_enter_execve", "tracepoint", "Child process executions & argv[1]"),
+    ("tcp_v4_connect", "kprobe:tcp_v4_connect", "kprobe", "Outbound IPv4 destination IP & port"),
+    ("unlinkat", "tracepoint:syscalls:sys_enter_unlinkat", "tracepoint", "File deletion & burst monitoring"),
+    ("fork", "tracepoint:sched:sched_process_fork", "tracepoint", "Dynamic child PID inheritance"),
+    ("exit", "tracepoint:sched:sched_process_exit", "tracepoint", "TGID cleanup from tracked_pids"),
+]
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def create_app(
+    db_path: str | Path | None = None,
+    mock_mode: bool | None = None,
+    rules_path: str | Path | None = None,
+    step_delay: float = 0.45,
+) -> tuple[Flask, SocketIO]:
+    """Create and configure the X-Ray Vision v2.0 Flask app and Socket.IO server."""
+    app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="")
+    app.config["SECRET_KEY"] = "xray-vision-local-telemetry"
+
+    socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+    db = FlightRecorderDB(db_path or DEFAULT_DB_PATH)
+    controller = ProcessController()
+    rule_store = RuleStore(rules_path=rules_path)
+
+    ebpf_ok, ebpf_reason = is_ebpf_available()
+    force_mock = True if mock_mode is True else (False if mock_mode is False else (not ebpf_ok))
+    active_mode = "mock" if (force_mock or not ebpf_ok) else "ebpf"
+    active_mode_reason = (
+        "Running in --mock simulation mode"
+        if (force_mock and ebpf_ok)
+        else ("Live Linux eBPF kernel mode active" if active_mode == "ebpf" else ebpf_reason)
+    )
+
+    state_lock = threading.RLock()
+    collectors: dict[str, EventCollector] = {}
+    kernel_state: dict[str, Any] = {
+        "hook_hits": {key: 0 for key, _, _, _ in KERNEL_HOOK_SPECS},
+        "events_processed": 0,
+        "dropped_events": 0,
+        "recent_ts": deque(maxlen=120),
+        "tracked_meta": {},  # pid -> {pid, ppid, comm, event_count, max_severity, session_id}
+        "last_session_id": None,
+    }
+
+    app.extensions["xray_db"] = db
+    app.extensions["xray_controller"] = controller
+    app.extensions["xray_collectors"] = collectors
+    app.extensions["xray_rule_store"] = rule_store
+    app.extensions["xray_mode"] = active_mode
+
+    def _record_kernel_event(session_id: str, event: dict[str, Any]) -> dict[str, int]:
+        syscall = str(event.get("syscall", "")).lower()
+        pid = int(event.get("pid", 0))
+        ppid = int(event.get("ppid", 0))
+        comm = str(event.get("comm", "") or f"pid-{pid}")
+        sev = str(event.get("severity", "INFO")).upper()
+
+        with state_lock:
+            hits = kernel_state["hook_hits"]
+            if syscall in hits:
+                hits[syscall] += 1
+            if syscall == "execve":
+                hits["fork"] += 1
+            kernel_state["events_processed"] += 1
+            kernel_state["recent_ts"].append(time.time())
+            kernel_state["last_session_id"] = session_id
+
+            tracked = kernel_state["tracked_meta"]
+            if pid not in tracked:
+                tracked[pid] = {
+                    "pid": pid,
+                    "ppid": ppid,
+                    "comm": comm,
+                    "event_count": 0,
+                    "max_severity": "INFO",
+                    "session_id": session_id,
+                }
+            entry = tracked[pid]
+            entry["event_count"] += 1
+            entry["session_id"] = session_id
+            if comm:
+                entry["comm"] = comm
+            if sev == "CRITICAL":
+                entry["max_severity"] = "CRITICAL"
+            elif sev == "WARNING" and entry["max_severity"] == "INFO":
+                entry["max_severity"] = "WARNING"
+
+            return dict(hits)
+
+    def _on_event(session_id: str, evaluated: dict[str, Any]) -> None:
+        stored = db.add_event(session_id, evaluated)
+        summary = db.get_session_summary(session_id)
+        hits_snapshot = _record_kernel_event(session_id, stored)
+        socketio.emit(
+            "telemetry_event",
+            {
+                "session_id": session_id,
+                "event": stored,
+                "summary": summary,
+                "kernel_hits": hits_snapshot,
+            },
+        )
+
+    def _on_freeze(session_id: str, evaluated: dict[str, Any]) -> None:
+        pid = int(evaluated.get("pid", 0))
+        socketio.emit(
+            "process_state",
+            {"session_id": session_id, "pid": pid, "state": "paused", "reason": "auto_freeze"},
+        )
+        socketio.emit(
+            "FREEZE_PROMPT",
+            {
+                "session_id": session_id,
+                "pid": pid,
+                "ppid": int(evaluated.get("ppid", 0)),
+                "comm": evaluated.get("comm", ""),
+                "syscall": evaluated.get("syscall", ""),
+                "raw_call": evaluated.get("raw_call", ""),
+                "target": evaluated.get("target", ""),
+                "severity": evaluated.get("severity", "CRITICAL"),
+                "rule_matched": evaluated.get("rule_matched", ""),
+                "mitre_tag": evaluated.get("mitre_tag", ""),
+                "policy_profile": evaluated.get("policy_profile", ""),
+                "reason": evaluated.get("reason", "Critical policy violation detected"),
+                "timestamp": evaluated.get("timestamp", _utc_now_iso()),
+            },
+        )
+
+    def _on_complete(session_id: str, status: str) -> None:
+        summary = db.get_session_summary(session_id)
+        db.update_session(
+            session_id,
+            status=status,
+            risk_level=summary["risk_level"],
+            ended_at=_utc_now_iso(),
+        )
+        with state_lock:
+            collectors.pop(session_id, None)
+        socketio.emit(
+            "session_completed",
+            {"session_id": session_id, "status": status, "summary": summary},
+        )
+
+    # ── Static Frontend ─────────────────────────────────────────────────────
+    @app.get("/")
+    def index() -> Response:
+        return send_from_directory(str(FRONTEND_DIR), "index.html")
+
+    # ── REST API: Core & Scenarios ──────────────────────────────────────────
+    @app.get("/api/health")
+    def api_health() -> Response:
+        return jsonify(
+            {
+                "status": "ok",
+                "version": "3.0",
+                "mode": active_mode,
+                "ebpf_available": ebpf_ok,
+                "mode_reason": active_mode_reason,
+                "active_sessions": len(collectors),
+            }
+        )
+
+    @app.get("/api/profiles")
+    def api_profiles() -> Response:
+        descriptions = {
+            name: str(cfg.get("description", ""))
+            for name, cfg in rule_store.profiles.items()
+        }
+        return jsonify({"profiles": descriptions, "default": "strict"})
+
+    @app.get("/api/scenarios")
+    def api_scenarios() -> Response:
+        return jsonify({"scenarios": list(SCENARIOS.values())})
+
+    # ── REST API: Live Policy & Rule Studio ─────────────────────────────────
+    @app.get("/api/rules")
+    def api_rules_list() -> Response:
+        profile_filter = request.args.get("profile")
+        rules = rule_store.list_rules(profile=profile_filter)
+        custom = rule_store.list_custom_rules()
+        return jsonify(
+            {
+                "profiles": list(rule_store.profiles.keys()),
+                "rules": rules,
+                "custom_rules": custom,
+                "enabled_count": sum(1 for r in rules if r["enabled"]),
+                "total_count": len(rules),
+            }
+        )
+
+    @app.post("/api/rules/toggle")
+    def api_rules_toggle() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        rule_id = str(payload.get("rule_id") or "").strip()
+        if not rule_id:
+            return jsonify({"error": "rule_id is required"}), 400
+        enabled = payload.get("enabled")
+        enabled_opt = bool(enabled) if enabled is not None else None
+        try:
+            updated = rule_store.toggle_rule(rule_id, enabled=enabled_opt)
+        except KeyError as exc:
+            return jsonify({"error": str(exc)}), 404
+        socketio.emit("rules_updated", {"action": "toggle", "rule": updated})
+        return jsonify({"ok": True, "rule": updated}), 200
+
+    @app.post("/api/rules/add")
+    def api_rules_add() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        try:
+            created = rule_store.add_custom_rule(
+                pattern=str(payload.get("pattern") or ""),
+                syscall=str(payload.get("syscall") or "any"),
+                severity=str(payload.get("severity") or "CRITICAL"),
+                mitre_tag=str(payload.get("mitre_tag") or ""),
+                name=str(payload.get("name") or ""),
+                profile=str(payload.get("profile") or "all"),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        socketio.emit("rules_updated", {"action": "add", "rule": created})
+        return jsonify({"ok": True, "rule": created}), 201
+
+    # ── REST API: eBPF Kernel Inspector ─────────────────────────────────────
+    @app.get("/api/kernel/status")
+    def api_kernel_status() -> Response:
+        now = time.time()
+        with state_lock:
+            hits = dict(kernel_state["hook_hits"])
+            events_processed = int(kernel_state["events_processed"])
+            dropped_events = int(kernel_state["dropped_events"])
+            recent = [t for t in kernel_state["recent_ts"] if now - t <= 5.0]
+            rate_5s = len(recent) / 5.0
+            # Simulated smooth ring-buffer utilization grounded in live throughput.
+            util_pct = round(min(94.0, (rate_5s * 4.5) + (1.2 if active_mode == "mock" and events_processed > 0 else 0.0)), 1)
+            tracked_snapshot = []
+            for pid, meta in sorted(kernel_state["tracked_meta"].items()):
+                tracked_snapshot.append(
+                    {
+                        **meta,
+                        "state": controller.get_state(pid),
+                    }
+                )
+            active_session_count = len(collectors)
+
+        hooks = [
+            {
+                "key": key,
+                "hook": hook_name,
+                "type": hook_type,
+                "status": "ATTACHED" if active_mode == "ebpf" else "SIMULATED",
+                "hits": hits.get(key, 0),
+                "description": desc,
+            }
+            for key, hook_name, hook_type, desc in KERNEL_HOOK_SPECS
+        ]
+
+        return jsonify(
+            {
+                "mode": active_mode,
+                "ebpf_available": ebpf_ok,
+                "mode_reason": active_mode_reason,
+                "host_os": f"{platform.system()} {platform.release()}",
+                "kernel_release": platform.release(),
+                "active_sessions": active_session_count,
+                "hooks": hooks,
+                "tracked_pids": tracked_snapshot,
+                "ring_buffer": {
+                    "type": "BPF_PERF_OUTPUT(events)",
+                    "scratch_map": "BPF_PERCPU_ARRAY(event_scratch, struct event_t, 1)",
+                    "max_tracked_pids": 4096,
+                    "tracked_count": len(tracked_snapshot),
+                    "events_processed": events_processed,
+                    "events_per_sec": round(rate_5s, 2),
+                    "utilization_pct": util_pct,
+                    "dropped_events": dropped_events,
+                },
+            }
+        )
+
+    # ── REST API: Sessions & Controls ───────────────────────────────────────
+    @app.post("/api/session/start")
+    def api_session_start() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        demo = bool(payload.get("demo", False))
+        scenario = str(payload.get("scenario") or "").strip().lower() or None
+        if scenario and scenario not in SCENARIOS and scenario != "clean_calculator":
+            valid = ", ".join(list(SCENARIOS) + ["clean_calculator"])
+            return jsonify({"error": f"Unknown scenario '{scenario}'. Valid: {valid}"}), 400
+
+        command = str(payload.get("command") or "").strip()
+        raw_pid = payload.get("pid")
+        target_pid: int | None = None
+        if raw_pid not in (None, ""):
+            try:
+                target_pid = int(raw_pid)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Invalid PID; expected integer"}), 400
+
+        if scenario == "clean_calculator" and not command:
+            command = "python3 demo/clean_calculator.py"
+        elif scenario and not command:
+            command = SCENARIOS[scenario]["script"]
+        elif demo and not command:
+            command = SCENARIOS["credential_stealer"]["script"]
+            scenario = scenario or "credential_stealer"
+
+        if not command and target_pid is None:
+            return jsonify({"error": "Provide a command, PID, scenario, or set demo=true"}), 400
+
+        profile = str(payload.get("profile") or "strict")
+        auto_freeze = bool(payload.get("auto_freeze", False))
+        req_delay = payload.get("step_delay", step_delay)
+        try:
+            delay_val = max(0.0, float(req_delay))
+        except (TypeError, ValueError):
+            delay_val = step_delay
+        try:
+            speed_val = max(0.25, min(4.0, float(payload.get("speed", 1.0))))
+        except (TypeError, ValueError):
+            speed_val = 1.0
+
+        try:
+            session_rules = rule_store.clone_for_profile(profile)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        session = db.create_session(
+            command=command or f"attach:{target_pid}",
+            target_pid=target_pid,
+            profile=profile,
+            mode=active_mode,
+            auto_freeze=auto_freeze,
+        )
+        session_id = session["id"]
+
+        collector = EventCollector(
+            session_id=session_id,
+            command=command or None,
+            target_pid=target_pid,
+            rule_engine=session_rules,
+            controller=controller,
+            on_event=_on_event,
+            on_freeze=_on_freeze,
+            on_complete=_on_complete,
+            mock=(active_mode == "mock"),
+            auto_freeze=auto_freeze,
+            demo=demo,
+            scenario=scenario,
+            step_delay=delay_val,
+            speed=speed_val,
+        )
+        with state_lock:
+            collectors[session_id] = collector
+        collector.start()
+
+        socketio.emit("session_started", {"session": session, "scenario": scenario, "speed": speed_val})
+        return jsonify({"session": session, "mode": active_mode, "scenario": scenario, "speed": speed_val}), 201
+
+    @app.post("/api/session/<session_id>/speed")
+    def api_session_speed(session_id: str) -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        try:
+            speed_val = float(payload.get("speed", 1.0))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid speed; expected number (0.5, 1, or 2)"}), 400
+        if speed_val <= 0 or speed_val > 4.0:
+            return jsonify({"error": "Speed must be between 0.25 and 4.0"}), 400
+
+        session = db.get_session(session_id)
+        if not session:
+            return jsonify({"error": "Session not found"}), 404
+        with state_lock:
+            collector = collectors.get(session_id)
+        applied = collector.set_speed(speed_val) if collector else max(0.25, min(4.0, speed_val))
+        return jsonify({"session_id": session_id, "speed": applied, "active": collector is not None}), 200
+
+    @app.get("/api/process/<int:pid>/internals")
+    def api_process_internals(pid: int) -> Response:
+        session_id = request.args.get("session_id")
+        events: list[dict[str, Any]] = []
+        if session_id:
+            events = db.get_events(session_id)
+        else:
+            last_sid = kernel_state.get("last_session_id")
+            if last_sid:
+                events = db.get_events(str(last_sid))
+        data = controller.inspect_process_internals(pid, events=events, mode=active_mode)
+        return jsonify(data)
+
+    @app.get("/api/sessions/diff")
+    def api_sessions_diff() -> tuple[Response, int]:
+        preset = str(request.args.get("preset") or "").strip().lower()
+        baseline_id = str(request.args.get("baseline") or "").strip()
+        target_id = str(request.args.get("target") or "").strip()
+
+        if preset == "clean_vs_infected" or (not baseline_id and not target_id):
+            baseline_bundle = get_clean_calculator_baseline()
+            malicious = [s for s in db.list_sessions() if s.get("risk_level") == "MALICIOUS"]
+            if malicious:
+                target_bundle = db.export_json(malicious[0]["id"]) or get_infected_calculator_preset()
+            else:
+                target_bundle = get_infected_calculator_preset()
+            return jsonify(compute_session_diff(baseline_bundle, target_bundle)), 200
+
+        if not baseline_id or baseline_id in ("clean", "clean-baseline"):
+            baseline_bundle = get_clean_calculator_baseline()
+        else:
+            loaded_b = db.export_json(baseline_id)
+            if not loaded_b:
+                return jsonify({"error": f"Baseline session '{baseline_id}' not found"}), 404
+            baseline_bundle = loaded_b
+
+        if target_id == "infected-preset":
+            target_bundle = get_infected_calculator_preset()
+        else:
+            loaded_t = db.export_json(target_id)
+            if not loaded_t:
+                return jsonify({"error": f"Target session '{target_id}' not found"}), 404
+            target_bundle = loaded_t
+
+        return jsonify(compute_session_diff(baseline_bundle, target_bundle)), 200
+
+    @app.post("/api/session/<session_id>/stop")
+    def api_session_stop(session_id: str) -> tuple[Response, int]:
+        with state_lock:
+            collector = collectors.get(session_id)
+        if not collector:
+            session = db.get_session(session_id)
+            if not session:
+                return jsonify({"error": "Session not found"}), 404
+            return jsonify({"session": session, "stopped": False}), 200
+        collector.stop()
+        return jsonify({"session_id": session_id, "stopped": True}), 200
+
+    @app.post("/api/session/<session_id>/auto-freeze")
+    def api_session_auto_freeze(session_id: str) -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        enabled = bool(payload.get("enabled", False))
+        session = db.update_session(session_id, auto_freeze=enabled)
+        if not session:
+            return jsonify({"error": "Session not found"}), 404
+        with state_lock:
+            collector = collectors.get(session_id)
+        if collector:
+            collector.set_auto_freeze(enabled)
+        return jsonify({"session": session, "auto_freeze": enabled}), 200
+
+    @app.post("/api/process/<int:pid>/<action>")
+    def api_process_action(pid: int, action: str) -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        session_id = payload.get("session_id")
+        allow_remaining = bool(payload.get("allow_remaining", False))
+
+        try:
+            result = controller.execute(pid, action)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        if action.lower() == "resume" and allow_remaining:
+            with state_lock:
+                targets = (
+                    [collectors[session_id]]
+                    if (session_id and session_id in collectors)
+                    else list(collectors.values())
+                )
+            for col in targets:
+                col.allow_pid(pid)
+
+        socketio.emit(
+            "process_state",
+            {
+                "session_id": session_id,
+                "pid": pid,
+                "state": result.get("state", "unknown"),
+                "action": action.lower(),
+                "signal": result.get("signal", ""),
+            },
+        )
+        return jsonify(result), (200 if result.get("ok") else 409)
+
+    @app.get("/api/sessions")
+    def api_list_sessions() -> Response:
+        return jsonify({"sessions": db.list_sessions()})
+
+    @app.get("/api/sessions/<session_id>/events")
+    def api_session_events(session_id: str) -> tuple[Response, int]:
+        session = db.get_session(session_id)
+        if not session:
+            return jsonify({"error": "Session not found"}), 404
+        category = request.args.get("category")
+        severity = request.args.get("severity")
+        events = db.get_events(session_id, category=category, severity=severity)
+        summary = db.get_session_summary(session_id)
+        return jsonify({"session": session, "events": events, "summary": summary}), 200
+
+    @app.get("/api/sessions/<session_id>/export")
+    def api_session_export(session_id: str) -> Any:
+        fmt = str(request.args.get("format", "html")).lower()
+        if fmt == "json":
+            bundle = db.export_json(session_id)
+            if not bundle:
+                return jsonify({"error": "Session not found"}), 404
+            resp = jsonify(bundle)
+            resp.headers["Content-Disposition"] = f'attachment; filename="aegis-report-{session_id}.json"'
+            return resp
+
+        html_doc = db.export_html(session_id)
+        if not html_doc:
+            return jsonify({"error": "Session not found"}), 404
+        return Response(
+            html_doc,
+            status=200,
+            mimetype="text/html",
+            headers={"Content-Disposition": f'inline; filename="aegis-report-{session_id}.html"'},
+        )
+
+    # ── Socket.IO Handlers ──────────────────────────────────────────────────
+    @socketio.on("connect")
+    def handle_connect() -> None:
+        descriptions = {
+            name: str(cfg.get("description", ""))
+            for name, cfg in rule_store.profiles.items()
+        }
+        emit(
+            "server_status",
+            {
+                "version": "2.0",
+                "mode": active_mode,
+                "ebpf_available": ebpf_ok,
+                "mode_reason": active_mode_reason,
+                "profiles": descriptions,
+                "scenarios": list(SCENARIOS.values()),
+            },
+        )
+
+    @socketio.on("freeze_decision")
+    def handle_freeze_decision(data: dict[str, Any]) -> None:
+        pid = int(data.get("pid", 0))
+        action = str(data.get("action", "resume")).lower()
+        session_id = data.get("session_id")
+        allow_remaining = bool(data.get("allow_remaining", True))
+
+        if action not in ("resume", "kill"):
+            return
+        if action == "resume" and allow_remaining:
+            with state_lock:
+                targets = (
+                    [collectors[session_id]]
+                    if (session_id and session_id in collectors)
+                    else list(collectors.values())
+                )
+            for col in targets:
+                col.allow_pid(pid)
+
+        result = controller.execute(pid, action)
+        socketio.emit(
+            "process_state",
+            {
+                "session_id": session_id,
+                "pid": pid,
+                "state": result.get("state", "unknown"),
+                "action": action,
+                "signal": result.get("signal", ""),
+            },
+        )
+
+    return app, socketio
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 5050,
+    mock_mode: bool | None = None,
+    db_path: str | Path | None = None,
+) -> None:
+    """Start the Flask-SocketIO server."""
+    app, socketio = create_app(db_path=db_path, mock_mode=mock_mode)
+    mode = app.extensions["xray_mode"]
+    print(f"[AEGIS] Starting web dashboard on http://{host}:{port} (mode={mode})")
+    socketio.run(app, host=host, port=port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)

@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AEGIS — Autonomous eBPF Guard &amp; Inspection System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Merriweather:wght@700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Full-Page Theme-Aware Animated Mesh Canvas -->
+  <canvas id="bgMeshCanvas" class="bg-mesh-canvas" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <!-- Unified Compact Transparent Header Sitting Directly Over the Mesh -->
+    <header class="unified-header" id="unifiedHeader">
+      <div class="brand-left">
+        <div class="eyebrow">eBPF Kernel Telemetry · Runtime Containment</div>
+        <div class="title-line">
+          <h1 class="brand-title" title="Autonomous eBPF Guard &amp; Inspection System">AEGIS</h1>
+          <span class="version-chip mono">v3.1</span>
+          <span class="mode-badge" id="modeBadge" title="Telemetry collection mode">
+            <span class="status-dot" id="connDot"></span>
+            <span id="modeBadgeText">CONNECTING</span>
+          </span>
+        </div>
+        <div class="accent-bar" aria-hidden="true"></div>
+        <p class="brand-subtitle">Autonomous eBPF Guard &amp; Inspection System — real-time Linux syscall flight recorder, live system topology, MITRE ATT&amp;CK forensics &amp; runtime containment.</p>
+      </div>
+
+      <div class="header-right">
+        <div class="header-util-row">
+          <button type="button" class="btn btn-icon btn-sm" id="meshToggleBtn" title="Pause or resume animated background mesh">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" id="meshToggleIcon">
+              <rect x="6" y="4" width="4" height="16"></rect>
+              <rect x="14" y="4" width="4" height="16"></rect>
+            </svg>
+            <span id="meshToggleLabel">Pause Mesh</span>
+          </button>
+
+          <button type="button" class="btn btn-icon btn-sm" id="themeToggle" title="Toggle Deep Forest Dark / Warm Alabaster Light theme" aria-label="Toggle color theme">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41-1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span id="themeToggleLabel">Light</span>
+          </button>
+        </div>
+
+        <div class="scenario-launcher">
+          <select id="scenarioSelect" class="field-select scenario-select" aria-label="Select attack simulation scenario">
+            <option value="credential_stealer">Scenario A — Credential Stealer</option>
+            <option value="ransomware_burst">Scenario B — Ransomware Burst</option>
+            <option value="reverse_shell">Scenario C — Reverse Shell Backdoor</option>
+            <option value="clean_calculator">Baseline — Clean Calculator</option>
+          </select>
+          <button type="button" class="btn btn-primary" id="runScenarioBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="6 4 20 12 6 20 6 4"></polygon>
+            </svg>
+            Run Scenario
+          </button>
+        </div>
+      </div>
+    </header>
+    <!-- Compact Operations Control Strip -->
+    <section class="ops-strip card-surface" aria-label="Session controls">
+      <div class="launcher-group">
+        <div class="segmented" role="group" aria-label="Target mode">
+          <button type="button" class="seg-btn active" data-target-mode="cmd" id="modeCmdBtn">CMD</button>
+          <button type="button" class="seg-btn" data-target-mode="pid" id="modePidBtn">PID</button>
+        </div>
+        <input
+          type="text"
+          id="targetInput"
+          class="field-input mono"
+          placeholder="python3 demo/fake_calculator.py"
+          aria-label="Target command or PID"
+        />
+        <button type="button" class="btn btn-secondary" id="launchBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12h14"></path>
+            <path d="m12 5 7 7-7 7"></path>
+          </svg>
+          Trace
+        </button>
+      </div>
+
+      <div class="control-item">
+        <label class="control-label" for="profileSelect">Policy Profile</label>
+        <select id="profileSelect" class="field-select">
+          <option value="strict">Strict</option>
+          <option value="dev">Dev</option>
+          <option value="ransomware_watch">Ransomware Watch</option>
+        </select>
+      </div>
+
+      <div class="control-item">
+        <label class="control-label" for="sessionSelect">Session Replay</label>
+        <select id="sessionSelect" class="field-select mono">
+          <option value="">No session loaded</option>
+        </select>
+      </div>
+
+      <div class="control-item">
+        <span class="control-label">Playback Speed</span>
+        <div class="segmented speed-group" role="group" aria-label="Playback speed">
+          <button type="button" class="seg-btn speed-btn" data-speed="0.5">0.5x</button>
+          <button type="button" class="seg-btn speed-btn active" data-speed="1">1x</button>
+          <button type="button" class="seg-btn speed-btn" data-speed="2">2x</button>
+        </div>
+      </div>
+
+      <div class="control-item toggle-wrap">
+        <span class="control-label">Auto-Freeze Defense</span>
+        <label class="switch" title="Automatically SIGSTOP offending PIDs on CRITICAL alerts">
+          <input type="checkbox" id="autoFreezeToggle" />
+          <span class="switch-slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Editorial 4-Tab Workspace Navigation -->
+    <nav class="tab-bar card-surface" role="tablist" aria-label="Workspace views">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="monitor">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+        </svg>
+        Live Monitor
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="analytics">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
+        </svg>
+        Analytics &amp; Session Diff
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="rules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+        Policy &amp; Rule Studio
+        <span class="tab-count mono" id="rulesCountBadge">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="kernel">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+          <rect x="9" y="9" width="6" height="6"></rect>
+          <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path>
+        </svg>
+        eBPF Kernel Inspector
+      </button>
+    </nav>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 1: LIVE MONITOR                                                -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-pane active" id="tab-monitor" role="tabpanel">
+      <!-- Live Attack Kill-Chain Stepper -->
+      <section class="kill-chain-bar card-surface" id="killChainStepper" aria-label="Attack kill-chain progression">
+        <div class="kc-stage" data-stage="1">
+          <span class="kc-num mono">01</span>
+          <div class="kc-text">
+            <div class="kc-title">Execution</div>
+            <div class="kc-sub">Target PID spawned</div>
+          </div>
+        </div>
+        <span class="kc-arrow" aria-hidden="true">→</span>
+        <div class="kc-stage" data-stage="2">
+          <span class="kc-num mono">02</span>
+          <div class="kc-text">
+            <div class="kc-title">File Recon</div>
+            <div class="kc-sub">Sensitive paths read</div>
+          </div>
+        </div>
+        <span class="kc-arrow" aria-hidden="true">→</span>
+        <div class="kc-stage" data-stage="3">
+          <span class="kc-num mono">03</span>
+          <div class="kc-text">
+            <div class="kc-title">Subprocess / Shell</div>
+            <div class="kc-sub">Child execve activity</div>
+          </div>
+        </div>
+        <span class="kc-arrow" aria-hidden="true">→</span>
+        <div class="kc-stage" data-stage="4">
+          <span class="kc-num mono">04</span>
+          <div class="kc-text">
+            <div class="kc-title">Exfiltration / Impact</div>
+            <div class="kc-sub">Outbound C2 or burst</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Numbered Editorial KPI Strip -->
+      <section class="kpi-strip" aria-label="Telemetry metrics">
+        <article class="kpi-card card-surface kpi-critical">
+          <div class="kpi-head"><span class="kpi-index">01</span><span class="kpi-eyebrow">Alerts</span></div>
+          <div class="kpi-value" id="kpiCritical">0</div>
+          <div class="kpi-label">Critical Alerts</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">02</span><span class="kpi-eyebrow">Filesystem</span></div>
+          <div class="kpi-value" id="kpiFiles">0</div>
+          <div class="kpi-label">Files Accessed</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">03</span><span class="kpi-eyebrow">Execution</span></div>
+          <div class="kpi-value" id="kpiProcs">0</div>
+          <div class="kpi-label">Processes Spawned</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">04</span><span class="kpi-eyebrow">Egress</span></div>
+          <div class="kpi-value" id="kpiNet">0</div>
+          <div class="kpi-label">Network Connections</div>
+        </article>
+        <article class="kpi-card card-surface risk-card" id="riskCard" data-risk="SAFE">
+          <div class="kpi-head"><span class="kpi-index">05</span><span class="kpi-eyebrow">Assessment</span></div>
+          <div class="risk-pill" id="riskBadge">SAFE</div>
+          <div class="kpi-label" id="riskSubtext">Awaiting live telemetry</div>
+        </article>
+      </section>
+
+      <!-- Main Workspace Grid -->
+      <main class="workspace-grid">
+        <!-- Left: Live X-Ray Event Stream + Blast Radius Map + Forensics -->
+        <section class="panel card-surface">
+          <div class="panel-header">
+            <div>
+              <div class="eyebrow">Live Syscall Ledger</div>
+              <h2 class="panel-title">AEGIS Event Stream</h2>
+            </div>
+            <span class="count-chip mono" id="visibleEventCount">0 / 0</span>
+          </div>
+
+          <!-- Compact Filesystem Blast Radius Map -->
+          <div class="blast-radius-bar" id="blastRadiusMap" aria-label="Filesystem blast radius filter">
+            <span class="br-label">Blast Radius</span>
+            <button type="button" class="br-zone" data-zone="/usr/lib">
+              <span class="mono">/usr/lib</span><span class="br-count mono" data-zone-count="/usr/lib">0</span>
+            </button>
+            <button type="button" class="br-zone" data-zone="/tmp">
+              <span class="mono">/tmp</span><span class="br-count mono" data-zone-count="/tmp">0</span>
+            </button>
+            <button type="button" class="br-zone" data-zone=".ssh">
+              <span class="mono">~/.ssh</span><span class="br-count mono" data-zone-count=".ssh">0</span>
+            </button>
+            <button type="button" class="br-zone" data-zone="/etc">
+              <span class="mono">/etc</span><span class="br-count mono" data-zone-count="/etc">0</span>
+            </button>
+            <button type="button" class="br-zone" data-zone="/app">
+              <span class="mono">/app</span><span class="br-count mono" data-zone-count="/app">0</span>
+            </button>
+          </div>
+
+          <div class="feed-toolbar">
+            <div class="filter-pills" role="tablist" aria-label="Filter events by category">
+              <button type="button" class="pill-btn active" data-filter="all">All</button>
+              <button type="button" class="pill-btn" data-filter="files">Files</button>
+              <button type="button" class="pill-btn" data-filter="processes">Processes</button>
+              <button type="button" class="pill-btn" data-filter="network">Network</button>
+              <button type="button" class="pill-btn" data-filter="alerts">Alerts</button>
+            </div>
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <input type="search" id="searchInput" class="search-input" placeholder="Search path, PID, MITRE tag..." aria-label="Search events" />
+            </div>
+          </div>
+
+          <div class="feed-columns" aria-hidden="true">
+            <span>Time</span>
+            <span>Severity</span>
+            <span>Type</span>
+            <span>PID / Comm</span>
+            <span>Syscall</span>
+            <span>Target Path / Endpoint</span>
+          </div>
+
+          <div class="event-stream-scroll" id="eventStream">
+            <div class="empty-state" id="feedEmpty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <h3>No telemetry captured yet</h3>
+              <p>Select a scenario in the hero banner and click <strong>Run Scenario</strong>, or launch any custom command/PID.</p>
+            </div>
+          </div>
+
+          <div class="forensics-panel" id="eventInspector">
+            <div class="forensics-empty">
+              <span class="eyebrow small">Event Forensics Inspector</span>
+              <span>Click any event row above to inspect raw syscall arguments, MITRE ATT&amp;CK mapping, matched rule, and execution chain.</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: SIGNATURE VISUAL #2 — Functional Live System Topology + /proc PCB Inspector -->
+        <section class="panel card-surface">
+          <div class="panel-header">
+            <div>
+              <div class="eyebrow">Animated Syscall Flow</div>
+              <h2 class="panel-title">Live System Topology</h2>
+            </div>
+            <span class="count-chip mono" id="selectedPidBadge">PID: —</span>
+          </div>
+
+          <div class="proc-controls">
+            <button type="button" class="btn btn-ctrl" id="btnPause" disabled title="Pause selected process (SIGSTOP)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="4" width="4" height="16"></rect>
+                <rect x="14" y="4" width="4" height="16"></rect>
+              </svg>
+              Pause
+            </button>
+            <button type="button" class="btn btn-ctrl" id="btnResume" disabled title="Resume selected process (SIGCONT)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="6 4 20 12 6 20 6 4"></polygon>
+              </svg>
+              Resume
+            </button>
+            <button type="button" class="btn btn-ctrl btn-danger" id="btnKill" disabled title="Terminate selected process (SIGKILL)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="5" width="14" height="14" rx="2"></rect>
+              </svg>
+              Kill
+            </button>
+            <div class="export-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnExportHtml" disabled title="Open print-ready Executive Forensic Report">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                </svg>
+                Export Report
+              </button>
+              <button type="button" class="btn btn-icon-sm" id="btnExportJson" disabled title="Download JSON report bundle">JSON</button>
+            </div>
+          </div>
+
+          <div class="tree-scroll" id="treeContainer">
+            <div class="empty-state" id="treeEmpty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle>
+                <circle cx="4" cy="6" r="2"></circle>
+                <circle cx="20" cy="6" r="2"></circle>
+                <circle cx="20" cy="18" r="2"></circle>
+                <path d="M6 7l4 3.5M14 10.5L18 7M14 13.5L18 17"></path>
+              </svg>
+              <h3>Topology awaiting kernel events</h3>
+              <p>The eBPF Hub connects active processes, sensitive files, and outbound sockets with animated flow paths.</p>
+            </div>
+            <svg id="processTreeSvg" class="tree-svg" role="img" aria-label="Interactive live system topology graph"></svg>
+          </div>
+
+          <div class="tree-legend">
+            <span><i class="legend-dot sev-safe"></i>Running</span>
+            <span><i class="legend-dot sev-warn"></i>Frozen</span>
+            <span><i class="legend-dot sev-crit"></i>Killed / Alert</span>
+            <span class="legend-hint">Hover to trace · Click PID for /proc PCB</span>
+          </div>
+
+          <!-- Compact Live /proc PCB & FD Inspector -->
+          <div class="pcb-card" id="pcbInspector">
+            <div class="pcb-empty">
+              <span class="eyebrow small">/proc PCB &amp; FD Inspector</span>
+              <span>Click any process node in the topology to inspect kernel state, RSS memory, threads &amp; open file descriptors.</span>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Flight Recorder Bar + Density Sparkline + Raw Kernel Drawer -->
+      <footer class="timeline-card card-surface">
+        <div class="sparkline-row">
+          <span class="eyebrow small spark-label">Event Density</span>
+          <div class="density-sparkline" id="densitySparkline" aria-label="Clickable event density sparkline">
+            <span class="spark-empty">No recorded spikes yet — click spikes to jump during replay</span>
+          </div>
+        </div>
+
+        <div class="timeline-bar">
+          <div class="timeline-left">
+            <button type="button" class="btn btn-icon-sm" id="btnReplayPlay" disabled title="Play / Pause session replay" aria-label="Play or pause timeline replay">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="replayIcon">
+                <polygon points="6 4 20 12 6 20 6 4"></polygon>
+              </svg>
+            </button>
+            <div>
+              <div class="eyebrow small">Flight Recorder</div>
+              <div class="mono timeline-readout" id="timelineReadout">0 / 0 events</div>
+            </div>
+          </div>
+
+          <div class="scrubber-wrap">
+            <div class="tick-track" id="timelineTicks" aria-hidden="true"></div>
+            <input type="range" id="timelineSlider" class="timeline-slider" min="0" max="0" value="0" disabled aria-label="Timeline event scrubber" />
+          </div>
+
+          <div class="timeline-right">
+            <div class="segmented speed-group sm" role="group" aria-label="Replay speed">
+              <button type="button" class="seg-btn speed-btn" data-speed="0.5">0.5x</button>
+              <button type="button" class="seg-btn speed-btn active" data-speed="1">1x</button>
+              <button type="button" class="seg-btn speed-btn" data-speed="2">2x</button>
+            </div>
+            <span class="live-indicator" id="liveIndicator">
+              <span class="status-dot"></span>
+              <span id="liveIndicatorText">IDLE</span>
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnReturnLive" disabled>Live Edge</button>
+            <button type="button" class="btn btn-secondary btn-sm mono" id="rawDrawerToggle" aria-expanded="false">&gt;_ Raw Kernel View</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Raw Kernel Stream Terminal Drawer -->
+        <div class="raw-drawer hidden" id="rawKernelDrawer">
+          <div class="raw-drawer-head">
+            <span class="mono raw-drawer-title">eBPF ringbuf / perf_output trace stream</span>
+            <button type="button" class="btn btn-icon-sm" id="copyRawLogBtn">Copy Log</button>
+          </div>
+          <pre class="raw-log-output mono" id="rawLogOutput">Awaiting kernel trace lines…</pre>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 2: ANALYTICS & SESSION DIFF                                    -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-pane" id="tab-analytics" role="tabpanel">
+      <div class="subtab-bar">
+        <div class="segmented">
+          <button type="button" class="seg-btn active" id="subtabChartsBtn" data-subtab="charts">Live Charts</button>
+          <button type="button" class="seg-btn" id="subtabDiffBtn" data-subtab="diff">Session Diff: Clean vs. Infected</button>
+        </div>
+      </div>
+
+      <div id="analyticsChartsView" class="analytics-grid">
+        <section class="chart-card card-surface chart-wide">
+          <div class="panel-header">
+            <div><div class="eyebrow">Live Throughput</div><h2 class="panel-title">Syscalls / Second</h2></div>
+            <span class="count-chip mono" id="peakRateBadge">Peak: 0 evt/s</span>
+          </div>
+          <div class="chart-box"><svg id="throughputChartSvg" class="analytics-svg" role="img" aria-label="Syscalls per second line chart"></svg></div>
+        </section>
+
+        <section class="chart-card card-surface">
+          <div class="panel-header">
+            <div><div class="eyebrow">Hook Breakdown</div><h2 class="panel-title">Syscall Distribution</h2></div>
+            <span class="count-chip mono" id="donutTotalBadge">0 total</span>
+          </div>
+          <div class="donut-layout">
+            <svg id="donutChartSvg" class="donut-svg" viewBox="0 0 220 220" role="img" aria-label="Syscall distribution donut chart"></svg>
+            <div class="donut-legend" id="donutLegend"></div>
+          </div>
+        </section>
+
+        <section class="chart-card card-surface chart-span-2">
+          <div class="panel-header">
+            <div><div class="eyebrow">Threat Progression</div><h2 class="panel-title">Severity &amp; Risk Timeline</h2></div>
+            <div class="inline-legend">
+              <span><i class="legend-dot sev-safe"></i>INFO</span>
+              <span><i class="legend-dot sev-warn"></i>WARNING</span>
+              <span><i class="legend-dot sev-crit"></i>CRITICAL</span>
+            </div>
+          </div>
+          <div class="chart-box"><svg id="severityChartSvg" class="analytics-svg" role="img" aria-label="Severity and risk timeline chart"></svg></div>
+        </section>
+      </div>
+
+      <!-- Side-by-Side Session Diff View -->
+      <div id="analyticsDiffView" class="diff-view hidden">
+        <section class="card-surface diff-controls">
+          <div class="diff-pickers">
+            <div class="control-item">
+              <label class="control-label" for="diffBaselineSelect">Baseline Session</label>
+              <select id="diffBaselineSelect" class="field-select mono">
+                <option value="clean-baseline">Clean Calculator (Baseline)</option>
+              </select>
+            </div>
+            <span class="diff-vs mono">VS</span>
+            <div class="control-item">
+              <label class="control-label" for="diffTargetSelect">Target Session</label>
+              <select id="diffTargetSelect" class="field-select mono">
+                <option value="infected-preset">Infected Calculator (Preset)</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-secondary" id="compareSessionsBtn">Compare</button>
+          </div>
+          <button type="button" class="btn btn-primary" id="quickDiffBtn">Quick Compare: Clean vs. Infected</button>
+        </section>
+
+        <div class="diff-deltas" id="diffDeltaBadges"></div>
+
+        <div class="diff-columns">
+          <section class="card-surface diff-col">
+            <div class="panel-header">
+              <div><div class="eyebrow">Baseline Reference</div><h2 class="panel-title" id="diffBaseTitle">Clean Calculator</h2></div>
+              <span class="risk-pill-sm safe" id="diffBaseRisk">SAFE</span>
+            </div>
+            <div class="diff-list" id="diffBaselineList"></div>
+          </section>
+
+          <section class="card-surface diff-col">
+            <div class="panel-header">
+              <div><div class="eyebrow">Anomalous Delta (Target Only)</div><h2 class="panel-title" id="diffTargetTitle">Infected Target</h2></div>
+              <span class="risk-pill-sm malicious" id="diffTargetRisk">MALICIOUS</span>
+            </div>
+            <div class="diff-list" id="diffTargetList"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 3: POLICY & RULE STUDIO                                        -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-pane" id="tab-rules" role="tabpanel">
+      <div class="studio-grid">
+        <section class="studio-panel card-surface">
+          <div class="panel-header">
+            <div><div class="eyebrow">Live Rules Engine · rules.yaml</div><h2 class="panel-title">Active Detection Policies</h2></div>
+            <span class="count-chip mono" id="ruleStudioSummary">0 active</span>
+          </div>
+          <div class="feed-toolbar">
+            <div class="filter-pills" id="ruleProfileFilters">
+              <button type="button" class="pill-btn active" data-rule-profile="all">All Profiles</button>
+              <button type="button" class="pill-btn" data-rule-profile="strict">Strict</button>
+              <button type="button" class="pill-btn" data-rule-profile="dev">Dev</button>
+              <button type="button" class="pill-btn" data-rule-profile="ransomware_watch">Ransomware Watch</button>
+            </div>
+          </div>
+          <div class="rules-scroll" id="rulesListContainer"></div>
+        </section>
+
+        <aside class="studio-form-card card-surface">
+          <div class="eyebrow">Hot-Reload Rule Creation</div>
+          <h2 class="panel-title">Add Custom Watch Rule</h2>
+          <p class="form-desc">New rules apply immediately to active and upcoming sessions without restarting the server.</p>
+          <form id="customRuleForm" class="rule-form">
+            <div class="form-field">
+              <label class="control-label" for="ruleNameInput">Rule Name (Optional)</label>
+              <input id="ruleNameInput" type="text" class="field-input" placeholder="e.g. Watch Production Secrets" />
+            </div>
+            <div class="form-field">
+              <label class="control-label" for="rulePatternInput">Path / Pattern *</label>
+              <input id="rulePatternInput" type="text" class="field-input mono" required placeholder="e.g. /etc/cron or secret_key.pem" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="control-label" for="ruleSyscallSelect">Syscall Type</label>
+                <select id="ruleSyscallSelect" class="field-select mono">
+                  <option value="any">any</option>
+                  <option value="openat">openat</option>
+                  <option value="execve">execve</option>
+                  <option value="tcp_v4_connect">tcp_v4_connect</option>
+                  <option value="unlinkat">unlinkat</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label class="control-label" for="ruleSeveritySelect">Severity</label>
+                <select id="ruleSeveritySelect" class="field-select">
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="INFO">INFO</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-field">
+                <label class="control-label" for="ruleProfileSelect">Apply To Profile</label>
+                <select id="ruleProfileSelect" class="field-select">
+                  <option value="all">All Profiles</option>
+                  <option value="strict">Strict</option>
+                  <option value="dev">Dev</option>
+                  <option value="ransomware_watch">Ransomware Watch</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label class="control-label" for="ruleMitreInput">MITRE ATT&amp;CK Tag</label>
+                <input id="ruleMitreInput" list="mitreSuggestions" type="text" class="field-input mono" placeholder="T1552.001" />
+                <datalist id="mitreSuggestions">
+                  <option value="T1552.004 Private Keys"></option>
+                  <option value="T1552.001 Credentials In Files"></option>
+                  <option value="T1003.008 /etc/passwd and /etc/shadow"></option>
+                  <option value="T1486 Data Encrypted for Impact"></option>
+                  <option value="T1059.004 Unix Shell"></option>
+                  <option value="T1071 Application Layer Protocol"></option>
+                  <option value="T1105 Ingress Tool Transfer"></option>
+                </datalist>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary full-width">Activate Watch Rule</button>
+          </form>
+        </aside>
+      </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 4: eBPF KERNEL INSPECTOR                                       -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-pane" id="tab-kernel" role="tabpanel">
+      <section class="kpi-strip kernel-kpi-strip">
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">01</span><span class="kpi-eyebrow">Throughput</span></div>
+          <div class="kpi-value" id="kernEventsProcessed">0</div>
+          <div class="kpi-label">Events Processed</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">02</span><span class="kpi-eyebrow">Ring Buffer</span></div>
+          <div class="kpi-value" id="kernBufferUtil">0.0%</div>
+          <div class="util-bar"><div class="util-fill" id="kernBufferFill" style="width:0%"></div></div>
+          <div class="kpi-label" id="kernBufferRate">0.0 evt/sec</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">03</span><span class="kpi-eyebrow">Reliability</span></div>
+          <div class="kpi-value safe-num" id="kernDropped">0</div>
+          <div class="kpi-label">Dropped Events</div>
+        </article>
+        <article class="kpi-card card-surface">
+          <div class="kpi-head"><span class="kpi-index">04</span><span class="kpi-eyebrow">BPF Hash Map</span></div>
+          <div class="kpi-value" id="kernTrackedCount">0</div>
+          <div class="kpi-label">Tracked PIDs (max 4096)</div>
+        </article>
+      </section>
+
+      <div class="kernel-grid">
+        <section class="kernel-panel card-surface">
+          <div class="panel-header">
+            <div><div class="eyebrow">Tracepoints &amp; Kprobes</div><h2 class="panel-title">Active Kernel Hooks</h2></div>
+            <span class="count-chip mono" id="kernHostOs">—</span>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Kernel Hook</th><th>Type</th><th>Status</th><th class="right">Hits</th></tr></thead>
+              <tbody id="kernelHooksBody"></tbody>
+            </table>
+          </div>
+          <div class="kernel-footnote mono" id="kernScratchMeta">
+            Scratch Map: BPF_PERCPU_ARRAY(event_scratch, struct event_t, 1) · 512B stack-safe
+          </div>
+        </section>
+
+        <section class="kernel-panel card-surface">
+          <div class="panel-header">
+            <div><div class="eyebrow">BPF_HASH(tracked_pids, u32, u8)</div><h2 class="panel-title">Tracked PIDs Map Inspector</h2></div>
+            <span class="count-chip mono" id="kernBufferType">BPF_PERF_OUTPUT</span>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>PID</th><th>PPID</th><th>Comm</th><th>State</th><th class="right">Events</th><th>Peak</th></tr></thead>
+              <tbody id="trackedPidsBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Freeze Containment Modal -->
+  <div class="modal-backdrop hidden" id="freezeModal" role="dialog" aria-modal="true" aria-labelledby="freezeModalTitle">
+    <div class="modal-card">
+      <div class="modal-eyebrow">
+        <span class="pulse-ring"></span>
+        Auto-Freeze Defense Triggered · Containment Active
+      </div>
+      <h2 id="freezeModalTitle" class="modal-title">Critical Activity Intercepted</h2>
+      <p class="modal-desc">AEGIS immediately paused the offending process to prevent further execution. Review the forensic telemetry below before deciding.</p>
+      <dl class="freeze-details">
+        <div><dt>Process</dt><dd class="mono" id="freezeProcess">—</dd></div>
+        <div><dt>Syscall</dt><dd class="mono" id="freezeSyscall">—</dd></div>
+        <div><dt>Rule Matched</dt><dd class="mono" id="freezeRule">—</dd></div>
+        <div><dt>MITRE ATT&amp;CK</dt><dd><span class="mitre-pill" id="freezeMitre">—</span></dd></div>
+        <div class="full-span"><dt>Target / Raw Call</dt><dd class="mono break-all" id="freezeTarget">—</dd></div>
+        <div class="full-span"><dt>Assessment</dt><dd id="freezeReason">—</dd></div>
+      </dl>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger-solid" id="freezeKillBtn">Kill Process (SIGKILL)</button>
+        <button type="button" class="btn btn-primary" id="freezeResumeBtn">Resume &amp; Allow PID (SIGCONT)</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

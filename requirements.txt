@@ -1,0 +1,10 @@
+Flask>=3.0.0
+Flask-SocketIO>=5.3.6
+simple-websocket>=1.0.0
+PyYAML>=6.0.1
+pytest>=8.0.0
+rich>=13.7.0
+
+# Optional Linux kernel live-tracing dependency (install via OS package manager):
+#   Ubuntu/Debian: sudo apt install bpfcc-tools python3-bpfcc linux-headers-$(uname -r)
+#   Fedora/RHEL:   sudo dnf install bcc bcc-tools python3-bcc kernel-devel
