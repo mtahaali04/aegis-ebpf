@@ -20,8 +20,11 @@
     processStates: {},
     selectedPid: null,
     selectedEventId: null,
+    userPinnedEvent: false,
     activeFilter: "all",
     activeZoneFilter: null,
+    activeStageFilter: null,
+    activeNodeFilter: null,
     searchQuery: "",
     replayIndex: null,
     replayTimer: null,
@@ -33,8 +36,16 @@
     ruleProfileFilter: "all",
     sessionsList: [],
     threatFlashTimer: null,
-    // Topology hover
+    // Topology hover, zoom & pan
     hoveredNodeId: null,
+    topoZoom: 1,
+    topoPanX: 0,
+    topoPanY: 0,
+    topoBaseVB: null,
+    topoDrag: null,
+    topoDidDrag: false,
+    topoEdges: [],
+    topoHubId: "hub-ebpf",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -64,6 +75,7 @@
     riskBadge: $("riskBadge"),
     riskSubtext: $("riskSubtext"),
     visibleEventCount: $("visibleEventCount"),
+    activeFilterChip: $("activeFilterChip"),
     searchInput: $("searchInput"),
     eventStream: $("eventStream"),
     feedEmpty: $("feedEmpty"),
@@ -74,8 +86,10 @@
     btnKill: $("btnKill"),
     btnExportHtml: $("btnExportHtml"),
     btnExportJson: $("btnExportJson"),
+    treeContainer: $("treeContainer"),
     treeEmpty: $("treeEmpty"),
     processTreeSvg: $("processTreeSvg"),
+    topoResetBtn: $("topoResetBtn"),
     pcbInspector: $("pcbInspector"),
     densitySparkline: $("densitySparkline"),
     btnReplayPlay: $("btnReplayPlay"),
@@ -246,7 +260,24 @@
     return state.events.slice(0, state.replayIndex);
   }
 
-  function matchesFilter(evt) {
+  function eventMatchesStage(evt, stage, allEvents) {
+    const s = Number(stage);
+    if (s === 1) return evt.syscall === "execve" || (allEvents && allEvents.length > 0 && evt.id === allEvents[0].id);
+    if (s === 2) return evt.category === "file" && (evt.severity === "WARNING" || evt.severity === "CRITICAL");
+    if (s === 3) return evt.syscall === "execve";
+    if (s === 4) return evt.category === "network" || (evt.category === "delete" && evt.severity === "CRITICAL");
+    return true;
+  }
+
+  function eventResourceId(evt) {
+    const tgt = String(evt.target || "");
+    if (!tgt) return null;
+    if (evt.category === "network") return `r-net-${Number(evt.pid)}-${tgt}`;
+    if (evt.category === "file" || evt.category === "delete") return `r-file-${Number(evt.pid)}-${parentDirOf(tgt)}`;
+    return null;
+  }
+
+  function matchesFilter(evt, allEvents = null) {
     const f = state.activeFilter;
     if (f === "files" && evt.category !== "file" && evt.category !== "delete") return false;
     if (f === "processes" && evt.category !== "process") return false;
@@ -258,12 +289,120 @@
       if (!tgt.includes(state.activeZoneFilter.toLowerCase())) return false;
     }
 
+    if (state.activeStageFilter !== null) {
+      if (!eventMatchesStage(evt, state.activeStageFilter, allEvents || getDisplayedEvents())) return false;
+    }
+
+    if (state.activeNodeFilter) {
+      const nf = state.activeNodeFilter;
+      if (nf.type === "pid") {
+        if (Number(evt.pid) !== nf.pid) return false;
+      } else if (nf.type === "resource") {
+        if (nf.fromPid != null && Number(evt.pid) !== nf.fromPid) return false;
+        const tgt = String(evt.target || "");
+        if (nf.kind === "net") {
+          if (evt.category !== "network" || tgt !== nf.label) return false;
+        } else if (nf.isBurst) {
+          if (evt.category !== "file" && evt.category !== "delete") return false;
+          if (parentDirOf(tgt) !== nf.dir) return false;
+        } else {
+          if (tgt !== nf.label) return false;
+        }
+      }
+    }
+
     if (state.searchQuery) {
       const q = state.searchQuery.toLowerCase();
       const hay = `${evt.pid} ${evt.comm} ${evt.syscall} ${evt.target} ${evt.reason} ${evt.rule_matched} ${evt.mitre_tag || ""} ${evt.severity}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
+  }
+
+  function renderActiveFilterChip() {
+    const chip = el.activeFilterChip;
+    if (!chip) return;
+    const parts = [];
+    if (state.activeStageFilter !== null) {
+      const names = { 1: "01 Execution", 2: "02 Recon", 3: "03 Subprocess", 4: "04 Impact" };
+      parts.push(`Stage ${names[state.activeStageFilter] || state.activeStageFilter}`);
+    }
+    if (state.activeZoneFilter) parts.push(`Zone ${state.activeZoneFilter}`);
+    if (state.activeNodeFilter) {
+      if (state.activeNodeFilter.type === "pid") parts.push(`PID ${state.activeNodeFilter.pid}`);
+      else {
+        const lbl = state.activeNodeFilter.label || "";
+        parts.push(lbl.length > 20 ? `Node …${lbl.slice(-18)}` : `Node ${lbl}`);
+      }
+    }
+    if (!parts.length) {
+      chip.classList.add("hidden");
+      chip.textContent = "";
+      return;
+    }
+    chip.textContent = `${parts.join(" · ")} ×`;
+    chip.classList.remove("hidden");
+  }
+
+  function syncFilterUI() {
+    document.querySelectorAll(".pill-btn[data-filter]").forEach((p) => {
+      p.classList.toggle("active", p.getAttribute("data-filter") === state.activeFilter);
+    });
+    document.querySelectorAll(".kpi-item[data-kpi-filter]").forEach((k) => {
+      k.classList.toggle("kpi-active", k.getAttribute("data-kpi-filter") === state.activeFilter);
+    });
+    el.killChainStepper.querySelectorAll(".kc-stage").forEach((st) => {
+      st.classList.toggle("stage-selected", Number(st.getAttribute("data-stage")) === state.activeStageFilter);
+    });
+    el.blastRadiusMap.querySelectorAll(".br-zone").forEach((btn) => {
+      btn.classList.toggle("active-filter", btn.getAttribute("data-zone") === state.activeZoneFilter);
+    });
+    renderActiveFilterChip();
+  }
+
+  function selectBestEvent(events) {
+    if (!events || !events.length) return null;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].severity === "CRITICAL") return events[i];
+    }
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].severity === "WARNING") return events[i];
+    }
+    return events[events.length - 1];
+  }
+
+  function autoSelectForensicEvent(events, { force = false, pin = false } = {}) {
+    if (!events || !events.length) {
+      if (force) {
+        state.selectedEventId = null;
+        renderInspector(null);
+      }
+      return null;
+    }
+    if (!force && state.userPinnedEvent && state.selectedEventId !== null) {
+      const existing = events.find((e) => e.id === state.selectedEventId);
+      if (existing) {
+        renderInspector(existing);
+        return existing;
+      }
+    }
+    const chosen = selectBestEvent(events);
+    if (!chosen) return null;
+    state.selectedEventId = chosen.id;
+    if (pin) state.userPinnedEvent = true;
+    const prevPid = state.selectedPid;
+    state.selectedPid = chosen.pid;
+    renderInspector(chosen);
+    if (chosen.pid && chosen.pid !== prevPid) fetchProcessInternals(chosen.pid);
+    return chosen;
+  }
+
+  function scrollToEventRow(eventId) {
+    if (eventId == null) return;
+    requestAnimationFrame(() => {
+      const row = el.eventStream.querySelector(`.event-row[data-event-id="${eventId}"]`);
+      if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
   }
 
   function computeSummary(events) {
@@ -302,6 +441,7 @@
     renderKillChain(displayed);
     renderKPIs(displayed);
     renderBlastRadius(displayed);
+    syncFilterUI();
     renderEventFeed(displayed);
     renderTopology(displayed);
     renderDensitySparkline();
@@ -359,7 +499,7 @@
   }
 
   function renderEventFeed(events) {
-    const filtered = events.filter(matchesFilter);
+    const filtered = events.filter((evt) => matchesFilter(evt, events));
     el.visibleEventCount.textContent = `${filtered.length} / ${events.length}`;
     if (!events.length) {
       el.eventStream.innerHTML = "";
@@ -369,7 +509,7 @@
     }
     el.feedEmpty.classList.add("hidden");
     if (!filtered.length) {
-      el.eventStream.innerHTML = `<div class="empty-state"><h3>No matching events</h3><p>Clear your search, category pill, or blast-radius directory filter.</p></div>`;
+      el.eventStream.innerHTML = `<div class="empty-state"><h3>No matching events</h3><p>Clear your search, category pill, stage, zone, or topology node filter.</p></div>`;
       return;
     }
     const wasAtBottom = el.eventStream.scrollHeight - el.eventStream.scrollTop - el.eventStream.clientHeight < 60;
@@ -393,6 +533,7 @@
       row.addEventListener("click", () => {
         const id = Number(row.getAttribute("data-event-id"));
         state.selectedEventId = id;
+        state.userPinnedEvent = true;
         const evt = state.events.find((e) => e.id === id);
         if (evt) {
           state.selectedPid = evt.pid;
@@ -400,11 +541,11 @@
           fetchProcessInternals(evt.pid);
         }
         renderEventFeed(getDisplayedEvents());
-        renderTopology(getDisplayedEvents());
+        updateTopologyHighlight();
         updateControlButtons();
       });
     });
-    if (wasAtBottom && state.replayIndex === null && state.sessionRunning) {
+    if (wasAtBottom && state.replayIndex === null && state.sessionRunning && !state.userPinnedEvent) {
       el.eventStream.scrollTop = el.eventStream.scrollHeight;
     }
   }
@@ -452,11 +593,128 @@
     };
   }
 
+  function applyTopoViewBox() {
+    const base = state.topoBaseVB;
+    if (!base) return;
+    const w = base.w / state.topoZoom;
+    const h = base.h / state.topoZoom;
+    const x = base.x + (base.w - w) / 2 + state.topoPanX;
+    const y = base.y + (base.h - h) / 2 + state.topoPanY;
+    el.processTreeSvg.setAttribute("viewBox", `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+    const modified = Math.abs(state.topoZoom - 1) > 0.01 || Math.abs(state.topoPanX) > 1 || Math.abs(state.topoPanY) > 1;
+    if (el.topoResetBtn) el.topoResetBtn.classList.toggle("hidden", !modified);
+  }
+
+  function resetTopoView() {
+    state.topoZoom = 1;
+    state.topoPanX = 0;
+    state.topoPanY = 0;
+    applyTopoViewBox();
+  }
+
+  function computeSpotlightSet() {
+    const edges = state.topoEdges || [];
+    const hubId = state.topoHubId || "hub-ebpf";
+    const nodes = new Set();
+    const edgeIndices = new Set();
+    const focusNodes = new Set();
+
+    // Priority 1: hovered node
+    if (state.hoveredNodeId) {
+      const target = state.hoveredNodeId;
+      nodes.add(target);
+      focusNodes.add(target);
+      edges.forEach((ed, idx) => {
+        if (ed.from === target || ed.to === target) {
+          nodes.add(ed.from);
+          nodes.add(ed.to);
+          edgeIndices.add(idx);
+        }
+      });
+      if (nodes.has(hubId)) nodes.add(hubId);
+      return { active: true, nodes, edgeIndices, focusNodes };
+    }
+
+    // Priority 2: user-pinned event (row click, stage click, or timeline scrub)
+    if (state.userPinnedEvent && state.selectedEventId !== null) {
+      const evt = getDisplayedEvents().find((e) => e.id === state.selectedEventId);
+      if (evt) {
+        const procId = `p-${Number(evt.pid)}`;
+        const resId = eventResourceId(evt);
+        nodes.add(procId);
+        focusNodes.add(procId);
+        let matchedRes = false;
+        edges.forEach((ed, idx) => {
+          if (resId && ed.from === procId && ed.to === resId) {
+            nodes.add(ed.to);
+            focusNodes.add(ed.to);
+            edgeIndices.add(idx);
+            matchedRes = true;
+          }
+        });
+        // Always include incoming hub/parent edge to source process
+        edges.forEach((ed, idx) => {
+          if (ed.to === procId) {
+            nodes.add(ed.from);
+            edgeIndices.add(idx);
+          }
+        });
+        if (!matchedRes && nodes.size === 1) {
+          nodes.add(hubId);
+        }
+        return { active: true, nodes, edgeIndices, focusNodes };
+      }
+    }
+
+    // Priority 3: active node filter (click on process or resource node)
+    if (state.activeNodeFilter) {
+      const nf = state.activeNodeFilter;
+      const targetId = nf.type === "pid" ? `p-${nf.pid}` : nf.id;
+      if (targetId) {
+        nodes.add(targetId);
+        focusNodes.add(targetId);
+        edges.forEach((ed, idx) => {
+          if (ed.from === targetId || ed.to === targetId) {
+            nodes.add(ed.from);
+            nodes.add(ed.to);
+            edgeIndices.add(idx);
+          }
+        });
+        return { active: true, nodes, edgeIndices, focusNodes };
+      }
+    }
+
+    return { active: false, nodes, edgeIndices, focusNodes };
+  }
+
+  function updateTopologyHighlight() {
+    const svg = el.processTreeSvg;
+    if (!svg) return;
+    const spot = computeSpotlightSet();
+
+    svg.querySelectorAll(".topo-node").forEach((g) => {
+      const nid = g.getAttribute("data-node-id");
+      const pidAttr = g.getAttribute("data-pid");
+      const isSelected = pidAttr ? Number(pidAttr) === state.selectedPid && state.userPinnedEvent : false;
+      g.classList.toggle("selected", isSelected);
+      g.classList.toggle("spotlight", spot.active && spot.focusNodes.has(nid));
+      g.classList.toggle("dimmed", spot.active && !spot.nodes.has(nid));
+    });
+
+    svg.querySelectorAll(".topo-edge, .topo-edge-pulse, .barrier-badge").forEach((node) => {
+      const idx = Number(node.getAttribute("data-edge-idx"));
+      node.classList.toggle("dimmed", spot.active && !spot.edgeIndices.has(idx));
+    });
+  }
+
   function renderTopology(events) {
     const svg = el.processTreeSvg;
     if (!events.length) {
       el.treeEmpty.classList.remove("hidden");
       svg.innerHTML = "";
+      state.topoEdges = [];
+      state.topoBaseVB = null;
+      if (el.topoResetBtn) el.topoResetBtn.classList.add("hidden");
       return;
     }
     el.treeEmpty.classList.add("hidden");
@@ -511,6 +769,8 @@
         id: `r-file-${g.pid}-${g.dir}`,
         kind: "file",
         label,
+        dir: g.dir,
+        isBurst,
         badgeCount: isBurst ? `${g.files.size} files` : null,
         tooltip: isBurst ? `${g.dir}/* (${g.files.size} unique files, ${g.count} syscalls)` : g.singlePath,
         severity: g.maxSeverity,
@@ -522,6 +782,8 @@
         id: `r-net-${n.pid}-${n.label}`,
         kind: "net",
         label: n.label,
+        dir: "",
+        isBurst: false,
         badgeCount: null,
         tooltip: `Outbound TCP: ${n.label}`,
         severity: n.maxSeverity,
@@ -572,24 +834,12 @@
     });
 
     const styles = getComputedStyle(el.html);
-    const nodeBg = styles.getPropertyValue("--node-bg").trim();
     const textPrimary = styles.getPropertyValue("--text-primary").trim();
     const textMuted = styles.getPropertyValue("--text-muted").trim();
-    const divider = styles.getPropertyValue("--border").trim();
-    const accent = styles.getPropertyValue("--accent").trim();
+    const divider = styles.getPropertyValue("--hairline-strong").trim();
     const isDark = state.theme === "dark";
-
-    const connectedSet = new Set();
-    if (state.hoveredNodeId) {
-      connectedSet.add(state.hoveredNodeId);
-      connectedSet.add(hubId);
-      edges.forEach((ed) => {
-        if (ed.from === state.hoveredNodeId || ed.to === state.hoveredNodeId) {
-          connectedSet.add(ed.from);
-          connectedSet.add(ed.to);
-        }
-      });
-    }
+    state.topoEdges = edges;
+    state.topoHubId = hubId;
 
     let edgeMarkup = `
       <defs>
@@ -637,7 +887,6 @@
       const pathId = `te-${idx}`;
       const pState = (state.processStates[ed.pid] || "running").toLowerCase();
       const isFrozen = pState === "paused" || pState === "killed";
-      const dimCls = state.hoveredNodeId && !(connectedSet.has(ed.from) && connectedSet.has(ed.to)) ? "dimmed" : "";
       const stroke = isFrozen
         ? (pState === "killed" ? "#EF4444" : "#F59E0B")
         : ed.sev === "CRITICAL" ? "#EF4444"
@@ -652,17 +901,15 @@
       const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
 
       // Subtle base connector track
-      edgeMarkup += `<path id="${pathId}" class="topo-edge ${isFrozen ? "frozen" : ""} ${dimCls}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="${isFrozen ? 0.55 : 0.28}" stroke-width="${ed.sev === "CRITICAL" ? 1.8 : 1.35}" />`;
+      edgeMarkup += `<path id="${pathId}" data-edge-idx="${idx}" data-edge-from="${ed.from}" data-edge-to="${ed.to}" class="topo-edge ${isFrozen ? "frozen" : ""}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="${isFrozen ? 0.55 : 0.34}" stroke-width="${ed.sev === "CRITICAL" ? 1.8 : 1.35}" />`;
 
       // Smooth CSS-animated light-pulse overlay + glowing orb for active edges
       if (!isFrozen && !reducedMotion) {
-        edgeMarkup += `<path class="topo-edge-pulse ${dimCls}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="0.92" stroke-width="${ed.sev === "CRITICAL" ? 2.1 : 1.7}" stroke-linecap="round" style="animation-duration:${(1.35 / state.speed).toFixed(2)}s" />`;
-        if (!dimCls) {
-          edgeMarkup += `<circle r="2.8" fill="${stroke}" filter="url(#${glowId})"><animateMotion dur="${(1.7 / state.speed).toFixed(2)}s" repeatCount="indefinite"><mpath href="#${pathId}"/></animateMotion></circle>`;
-        }
+        edgeMarkup += `<path data-edge-idx="${idx}" class="topo-edge-pulse" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="0.92" stroke-width="${ed.sev === "CRITICAL" ? 2.1 : 1.7}" stroke-linecap="round" style="animation-duration:${(1.35 / state.speed).toFixed(2)}s" />`;
+        edgeMarkup += `<circle data-edge-idx="${idx}" class="topo-edge-pulse" r="2.8" fill="${stroke}" filter="url(#${glowId})"><animateMotion dur="${(1.7 / state.speed).toFixed(2)}s" repeatCount="indefinite"><mpath href="#${pathId}"/></animateMotion></circle>`;
       }
 
-      // Centered BLOCKED / FROZEN pill badge with opaque #09090B backdrop (zero line/text collision)
+      // Centered BLOCKED / FROZEN pill badge with opaque backdrop (zero line/text collision)
       if (isFrozen && ed.from.startsWith("p-")) {
         const candidates = [0.5, 0.68, 0.32, 0.78, 0.22];
         let pt = cubicPoint(x1, y1, midX, y1, midX, y2, x2, y2, 0.5);
@@ -677,7 +924,7 @@
         const bCol = pState === "killed" ? "#EF4444" : "#F59E0B";
         const pillBg = isDark ? "#09090B" : "#FFFFFF";
         const label = pState === "killed" ? "BLOCKED" : "FROZEN";
-        edgeMarkup += `<g class="barrier-badge ${dimCls}">`;
+        edgeMarkup += `<g class="barrier-badge" data-edge-idx="${idx}">`;
         edgeMarkup += `<rect x="${(pt.x - 36).toFixed(1)}" y="${(pt.y - 10).toFixed(1)}" width="72" height="20" rx="10" fill="${pillBg}" stroke="${bCol}" stroke-width="1.25" />`;
         edgeMarkup += `<circle cx="${(pt.x - 24).toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${bCol}" />`;
         edgeMarkup += `<text x="${(pt.x + 5).toFixed(1)}" y="${(pt.y + 3).toFixed(1)}" text-anchor="middle" fill="${bCol}" font-family="JetBrains Mono, monospace" font-size="8" font-weight="700" letter-spacing="0.06em">${label}</text>`;
@@ -686,16 +933,20 @@
     });
 
     const hc = coords.get(hubId);
-    const hubDim = state.hoveredNodeId && !connectedSet.has(hubId) ? "dimmed" : "";
     const glassFill = isDark ? "url(#glassNodeDark)" : "url(#glassNodeLight)";
-    const hubFill = isDark ? "url(#glassHubDark)" : "#0E0F12";
+    const hubFill = isDark ? "url(#glassHubDark)" : "url(#glassNodeLight)";
+    const hubStroke = isDark ? "#F59E0B" : "#D97706";
+    const hubTitleCol = isDark ? "#F4F4F5" : "#09090B";
+    const hubSubCol = isDark ? "#A1A1AA" : "#52525B";
+    const hubSheen = isDark ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.9)";
     let nodeMarkup = `
-      <g class="topo-node ${hubDim}" data-node-id="${hubId}" transform="translate(${hc.x}, ${hc.y})" filter="url(#nodeGlowAmber)">
-        <rect class="node-box" width="${hc.w}" height="${hc.h}" rx="9" fill="${hubFill}" stroke="#F59E0B" stroke-width="1.35" />
-        <line x1="10" y1="1.2" x2="${hc.w - 10}" y2="1.2" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
-        <circle cx="16" cy="24" r="4" fill="#F59E0B" filter="url(#glowAmber)" />
-        <text x="27" y="28" fill="#F4F4F5" font-family="Inter, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.02em">eBPF Hub</text>
-        <text x="16" y="46" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9.5">6 kernel hooks</text>
+      <g class="topo-node" data-node-id="${hubId}" transform="translate(${hc.x}, ${hc.y})" filter="url(#nodeGlowAmber)">
+        <title>Click to open eBPF Kernel Inspector</title>
+        <rect class="node-box" width="${hc.w}" height="${hc.h}" rx="9" fill="${hubFill}" stroke="${hubStroke}" stroke-width="1.35" />
+        <line x1="10" y1="1.2" x2="${hc.w - 10}" y2="1.2" stroke="${hubSheen}" stroke-width="1" />
+        <circle cx="16" cy="24" r="4" fill="${hubStroke}" filter="url(#glowAmber)" />
+        <text x="27" y="28" fill="${hubTitleCol}" font-family="Inter, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.02em">eBPF Hub</text>
+        <text x="16" y="46" fill="${hubSubCol}" font-family="JetBrains Mono, monospace" font-size="9.5">6 kernel hooks</text>
       </g>`;
 
     for (const p of procs) {
@@ -703,8 +954,6 @@
       const pState = (state.processStates[p.pid] || "running").toLowerCase();
       const sColor = pState === "killed" ? "#EF4444" : pState === "paused" ? "#F59E0B" : "#10B981";
       const sBg = pState === "killed" ? "rgba(239,68,68,0.16)" : pState === "paused" ? "rgba(245,158,11,0.16)" : "rgba(16,185,129,0.14)";
-      const sel = state.selectedPid === p.pid ? "selected" : "";
-      const dim = state.hoveredNodeId && !connectedSet.has(p.id) ? "dimmed" : "";
       const borderCol = pState === "killed" || p.maxSeverity === "CRITICAL"
         ? "rgba(239,68,68,0.72)"
         : pState === "paused" ? "rgba(245,158,11,0.72)"
@@ -715,7 +964,8 @@
         : pState === "paused" ? "nodeGlowAmber"
         : "nodeGlowEmerald";
       nodeMarkup += `
-        <g class="topo-node ${sel} ${dim}" data-node-id="${p.id}" data-pid="${p.pid}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
+        <g class="topo-node" data-node-id="${p.id}" data-pid="${p.pid}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
+          <title>Click to inspect PID ${p.pid} (/proc PCB) &amp; filter Event Stream</title>
           <rect class="node-box" width="${c.w}" height="${c.h}" rx="9" fill="${glassFill}" stroke="${borderCol}" stroke-width="1.2" />
           <line x1="10" y1="1.2" x2="${c.w - 10}" y2="1.2" stroke="rgba(255,255,255,${isDark ? "0.14" : "0"})" stroke-width="1" />
           <circle cx="14" cy="22" r="3.8" fill="${sColor}" filter="url(#${glow})" />
@@ -730,7 +980,6 @@
 
     for (const r of visibleResources) {
       const c = coords.get(r.id);
-      const dim = state.hoveredNodeId && !connectedSet.has(r.id) ? "dimmed" : "";
       const col = r.kind === "net" ? "#F59E0B" : "#EF4444";
       const ambient = r.kind === "net" ? "nodeGlowAmber" : "nodeGlowCrimson";
       const tag = r.kind === "net" ? "SOCKET" : (r.badgeCount ? "DIR BURST" : "FILE");
@@ -739,8 +988,8 @@
         ? `<rect x="${c.w - 60}" y="6" width="52" height="15" rx="4" fill="${col}" /><text x="${c.w - 34}" y="16.5" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="7.5" font-weight="700">${escapeHtml(r.badgeCount)}</text>`
         : "";
       nodeMarkup += `
-        <g class="topo-node ${dim}" data-node-id="${r.id}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
-          <title>${escapeHtml(r.tooltip)}</title>
+        <g class="topo-node" data-node-id="${escapeHtml(r.id)}" data-res-kind="${escapeHtml(r.kind)}" data-res-label="${escapeHtml(r.label)}" data-res-dir="${escapeHtml(r.dir)}" data-res-burst="${r.isBurst ? "1" : "0"}" data-from-pid="${r.fromPid}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
+          <title>${escapeHtml(r.tooltip)} · Click to filter Event Stream</title>
           <rect class="node-box" width="${c.w}" height="${c.h}" rx="8" fill="${glassFill}" stroke="${col}" stroke-opacity="0.72" stroke-width="1.15" />
           <line x1="9" y1="1.2" x2="${c.w - 9}" y2="1.2" stroke="rgba(255,255,255,${isDark ? "0.1" : "0"})" stroke-width="1" />
           <text x="10" y="17" fill="${col}" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="700" letter-spacing="0.06em">${tag}</text>
@@ -751,30 +1000,88 @@
 
     const padX = 24, padY = 30;
     const contentW = hasRes ? resX + resW : procX + procW;
-    svg.setAttribute("viewBox", `${-padX} ${-padY} ${contentW + padX * 2} ${canvasH + padY * 2}`);
+    state.topoBaseVB = { x: -padX, y: -padY, w: contentW + padX * 2, h: canvasH + padY * 2 };
     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     svg.style.minWidth = "";
     svg.style.height = "";
     svg.innerHTML = edgeMarkup + nodeMarkup;
+    applyTopoViewBox();
+    updateTopologyHighlight();
 
     svg.querySelectorAll(".topo-node").forEach((g) => {
       g.addEventListener("mouseenter", () => {
         state.hoveredNodeId = g.getAttribute("data-node-id");
-        renderTopology(getDisplayedEvents());
+        updateTopologyHighlight();
       });
       g.addEventListener("mouseleave", () => {
         state.hoveredNodeId = null;
-        renderTopology(getDisplayedEvents());
+        updateTopologyHighlight();
       });
-      const pidAttr = g.getAttribute("data-pid");
-      if (pidAttr) {
-        g.addEventListener("click", () => {
-          state.selectedPid = Number(pidAttr);
+      g.addEventListener("click", (e) => {
+        if (state.topoDidDrag) return;
+        e.stopPropagation();
+        const nodeId = g.getAttribute("data-node-id");
+
+        // eBPF Hub -> switch directly to eBPF Kernel Inspector tab
+        if (nodeId === hubId) {
+          switchTab("kernel");
+          showToast("Opened eBPF Kernel Inspector.");
+          return;
+        }
+
+        // Process Node -> /proc PCB + toggle PID filter in Event Stream
+        const pidAttr = g.getAttribute("data-pid");
+        if (pidAttr) {
+          const pid = Number(pidAttr);
+          state.selectedPid = pid;
+          state.userPinnedEvent = true;
+          const alreadyFiltered = state.activeNodeFilter && state.activeNodeFilter.type === "pid" && state.activeNodeFilter.pid === pid;
+          state.activeNodeFilter = alreadyFiltered ? null : { type: "pid", pid };
+          if (state.activeNodeFilter) {
+            state.activeStageFilter = null;
+            state.activeZoneFilter = null;
+          }
           updateControlButtons();
-          fetchProcessInternals(state.selectedPid);
-          renderTopology(getDisplayedEvents());
-        });
-      }
+          fetchProcessInternals(pid);
+          syncFilterUI();
+          const displayed = getDisplayedEvents();
+          const filtered = displayed.filter((ev) => matchesFilter(ev, displayed));
+          autoSelectForensicEvent(filtered.length ? filtered : displayed, { force: true, pin: true });
+          renderEventFeed(displayed);
+          updateTopologyHighlight();
+          if (filtered.length) scrollToEventRow(state.selectedEventId);
+          return;
+        }
+
+        // FILE / DIR BURST / SOCKET Node -> toggle resource filter in Event Stream
+        const resKind = g.getAttribute("data-res-kind");
+        if (resKind) {
+          const same = state.activeNodeFilter && state.activeNodeFilter.type === "resource" && state.activeNodeFilter.id === nodeId;
+          state.activeNodeFilter = same
+            ? null
+            : {
+                type: "resource",
+                id: nodeId,
+                kind: resKind,
+                label: g.getAttribute("data-res-label") || "",
+                dir: g.getAttribute("data-res-dir") || "",
+                isBurst: g.getAttribute("data-res-burst") === "1",
+                fromPid: Number(g.getAttribute("data-from-pid")) || null,
+              };
+          if (state.activeNodeFilter) {
+            state.activeStageFilter = null;
+            state.activeZoneFilter = null;
+            state.userPinnedEvent = true;
+          }
+          syncFilterUI();
+          const displayed = getDisplayedEvents();
+          const filtered = displayed.filter((ev) => matchesFilter(ev, displayed));
+          autoSelectForensicEvent(filtered.length ? filtered : displayed, { force: true, pin: Boolean(state.activeNodeFilter) });
+          renderEventFeed(displayed);
+          updateTopologyHighlight();
+          if (filtered.length) scrollToEventRow(state.selectedEventId);
+        }
+      });
     });
   }
 
@@ -788,7 +1095,7 @@
         .slice(0, 8)
         .map((fd) => `<span class="fd-chip" title="fd ${escapeHtml(fd.fd)}: ${escapeHtml(fd.target)}">fd:${escapeHtml(fd.fd)} ${escapeHtml(fd.target.slice(-22))}</span>`)
         .join("");
-      const stColor = pcb.state_code === "T" ? "var(--sem-warning)" : pcb.state_code === "Z" ? "var(--sem-critical)" : "var(--sem-safe)";
+      const stColor = pcb.state_code === "T" ? "var(--sem-amber)" : pcb.state_code === "Z" ? "var(--sem-crimson)" : "var(--sem-emerald)";
       el.pcbInspector.innerHTML = `
         <div class="pcb-metrics">
           <div class="pcb-stat"><span class="pcb-stat-k">PID / PPID</span><span class="pcb-stat-v">${pcb.pid} / ${pcb.ppid}</span></div>
@@ -821,8 +1128,18 @@
     el.densitySparkline.querySelectorAll(".spark-bar").forEach((bar) => {
       bar.addEventListener("click", () => {
         stopReplayTimer();
-        state.replayIndex = Number(bar.getAttribute("data-jump-idx"));
+        const idx = Number(bar.getAttribute("data-jump-idx"));
+        state.replayIndex = idx;
+        const activeEvt = state.events[Math.max(0, idx - 1)];
+        if (activeEvt) {
+          state.selectedEventId = activeEvt.id;
+          state.selectedPid = activeEvt.pid;
+          state.userPinnedEvent = true;
+          renderInspector(activeEvt);
+          fetchProcessInternals(activeEvt.pid);
+        }
         renderAll();
+        if (activeEvt) scrollToEventRow(activeEvt.id);
       });
     });
   }
@@ -1152,10 +1469,15 @@
       state.events = data.events || [];
       state.sessionRunning = data.session?.status === "running";
       state.replayIndex = null;
-      state.selectedEventId = null;
-      state.selectedPid = state.events.length ? state.events[0].pid : null;
+      state.userPinnedEvent = false;
+      state.activeStageFilter = null;
+      state.activeNodeFilter = null;
+      state.activeZoneFilter = null;
+      state.topoZoom = 1;
+      state.topoPanX = 0;
+      state.topoPanY = 0;
       el.sessionSelect.value = sessionId;
-      renderInspector(null);
+      autoSelectForensicEvent(state.events, { force: true, pin: false });
       renderAll();
       if (state.selectedPid) fetchProcessInternals(state.selectedPid);
     } catch (err) {
@@ -1181,8 +1503,14 @@
       state.processStates = {};
       state.selectedPid = null;
       state.selectedEventId = null;
+      state.userPinnedEvent = false;
       state.replayIndex = null;
       state.activeZoneFilter = null;
+      state.activeStageFilter = null;
+      state.activeNodeFilter = null;
+      state.topoZoom = 1;
+      state.topoPanX = 0;
+      state.topoPanY = 0;
       renderInspector(null);
       const res = await fetchJson("/api/session/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       state.activeSessionId = res.session.id;
@@ -1260,9 +1588,14 @@
         const data = await fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
         const prevLen = state.events.length;
         state.events = data.events || [];
-        if (state.events.slice(prevLen).some((e) => e.severity === "CRITICAL")) triggerHeroThreatPulse();
+        const newEvents = state.events.slice(prevLen);
+        const hasNewCrit = newEvents.some((e) => e.severity === "CRITICAL");
+        if (hasNewCrit) triggerHeroThreatPulse();
         state.sessionRunning = data.session?.status === "running";
         if (state.selectedPid === null && state.events.length) { state.selectedPid = state.events[0].pid; fetchProcessInternals(state.selectedPid); }
+        if (!state.userPinnedEvent && (hasNewCrit || (prevLen === 0 && state.events.length > 0))) {
+          autoSelectForensicEvent(state.events, { force: true, pin: false });
+        }
         renderAll();
         if (state.activeTab === "kernel") refreshKernelStatus();
         if (!state.sessionRunning) { clearInterval(state.pollTimer); refreshSessions(); }
@@ -1284,6 +1617,12 @@
       if (evt.severity === "CRITICAL") triggerHeroThreatPulse();
       if (state.selectedPid === null) { state.selectedPid = evt.pid; fetchProcessInternals(evt.pid); }
       if (!state.processStates[evt.pid]) state.processStates[evt.pid] = "running";
+      if (!state.userPinnedEvent && (evt.severity === "CRITICAL" || state.selectedEventId === null)) {
+        state.selectedEventId = evt.id;
+        state.selectedPid = evt.pid;
+        renderInspector(evt);
+        fetchProcessInternals(evt.pid);
+      }
       renderAll();
       if (state.activeTab === "kernel") refreshKernelStatus();
     });
@@ -1341,17 +1680,145 @@
   });
 
   document.querySelectorAll(".pill-btn[data-filter]").forEach((pill) => pill.addEventListener("click", () => {
-    document.querySelectorAll(".pill-btn[data-filter]").forEach((p) => p.classList.remove("active"));
-    pill.classList.add("active");
     state.activeFilter = pill.getAttribute("data-filter");
+    syncFilterUI();
     renderEventFeed(getDisplayedEvents());
   }));
+
+  // Interactive KPI Counters -> toggle Event Stream category filter
+  function handleKpiClick(item) {
+    const target = item.getAttribute("data-kpi-filter");
+    if (!target) return;
+    state.activeFilter = state.activeFilter === target ? "all" : target;
+    syncFilterUI();
+    const displayed = getDisplayedEvents();
+    const filtered = displayed.filter((ev) => matchesFilter(ev, displayed));
+    if (state.activeFilter !== "all" && filtered.length) {
+      autoSelectForensicEvent(filtered, { force: true, pin: true });
+      updateTopologyHighlight();
+      scrollToEventRow(state.selectedEventId);
+    }
+    renderEventFeed(displayed);
+  }
+  document.querySelectorAll(".kpi-item[data-kpi-filter]").forEach((item) => {
+    item.addEventListener("click", () => handleKpiClick(item));
+    item.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleKpiClick(item); }
+    });
+  });
+
+  // Interactive Kill-Chain Stepper -> filter/scroll matching stage events
+  function handleStageClick(stageEl) {
+    const stage = Number(stageEl.getAttribute("data-stage"));
+    state.activeStageFilter = state.activeStageFilter === stage ? null : stage;
+    if (state.activeStageFilter !== null) {
+      state.activeNodeFilter = null;
+      state.activeZoneFilter = null;
+      state.userPinnedEvent = true;
+    } else {
+      state.userPinnedEvent = false;
+    }
+    syncFilterUI();
+    const displayed = getDisplayedEvents();
+    const filtered = displayed.filter((ev) => matchesFilter(ev, displayed));
+    if (filtered.length) {
+      autoSelectForensicEvent(filtered, { force: true, pin: state.activeStageFilter !== null });
+      renderEventFeed(displayed);
+      scrollToEventRow(state.selectedEventId);
+    } else {
+      renderEventFeed(displayed);
+    }
+    updateTopologyHighlight();
+  }
+  el.killChainStepper.querySelectorAll(".kc-stage").forEach((stageEl) => {
+    stageEl.addEventListener("click", () => handleStageClick(stageEl));
+    stageEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleStageClick(stageEl); }
+    });
+  });
+
+  // Interactive Blast Radius Pills -> toggle directory zone filter
   el.blastRadiusMap.querySelectorAll(".br-zone").forEach((btn) => btn.addEventListener("click", () => {
     const zone = btn.getAttribute("data-zone");
     state.activeZoneFilter = state.activeZoneFilter === zone ? null : zone;
-    renderBlastRadius(getDisplayedEvents());
-    renderEventFeed(getDisplayedEvents());
+    if (state.activeZoneFilter) {
+      state.activeStageFilter = null;
+      state.activeNodeFilter = null;
+      state.userPinnedEvent = true;
+    }
+    syncFilterUI();
+    const displayed = getDisplayedEvents();
+    const filtered = displayed.filter((ev) => matchesFilter(ev, displayed));
+    if (state.activeZoneFilter && filtered.length) {
+      autoSelectForensicEvent(filtered, { force: true, pin: true });
+      scrollToEventRow(state.selectedEventId);
+    }
+    renderEventFeed(displayed);
+    updateTopologyHighlight();
   }));
+
+  // Active Filter Chip (clear stage / zone / node filter in one click)
+  el.activeFilterChip.addEventListener("click", () => {
+    state.activeStageFilter = null;
+    state.activeZoneFilter = null;
+    state.activeNodeFilter = null;
+    state.userPinnedEvent = false;
+    syncFilterUI();
+    renderEventFeed(getDisplayedEvents());
+    updateTopologyHighlight();
+  });
+
+  // Topology Wheel Zoom, Click-Drag Pan & Reset View
+  el.topoResetBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    resetTopoView();
+  });
+  el.treeContainer.addEventListener("wheel", (e) => {
+    if (!state.topoBaseVB) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    state.topoZoom = Math.min(2.8, Math.max(0.6, state.topoZoom * factor));
+    applyTopoViewBox();
+  }, { passive: false });
+  el.treeContainer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !state.topoBaseVB) return;
+    if (e.target.closest("#topoResetBtn")) return;
+    state.topoDidDrag = false;
+    state.topoDrag = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: state.topoPanX,
+      origPanY: state.topoPanY,
+      moved: false,
+    };
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (!state.topoDrag || !state.topoBaseVB) return;
+    const dx = e.clientX - state.topoDrag.startX;
+    const dy = e.clientY - state.topoDrag.startY;
+    if (!state.topoDrag.moved && Math.hypot(dx, dy) > 5) {
+      state.topoDrag.moved = true;
+      state.topoDidDrag = true;
+      el.treeContainer.classList.add("panning");
+    }
+    if (!state.topoDrag.moved) return;
+    const rect = el.processTreeSvg.getBoundingClientRect();
+    const scaleX = (state.topoBaseVB.w / state.topoZoom) / Math.max(1, rect.width);
+    const scaleY = (state.topoBaseVB.h / state.topoZoom) / Math.max(1, rect.height);
+    const scale = Math.max(scaleX, scaleY);
+    state.topoPanX = state.topoDrag.origPanX - dx * scale;
+    state.topoPanY = state.topoDrag.origPanY - dy * scale;
+    applyTopoViewBox();
+  });
+  window.addEventListener("pointerup", () => {
+    if (!state.topoDrag) return;
+    state.topoDrag = null;
+    el.treeContainer.classList.remove("panning");
+    if (state.topoDidDrag) {
+      setTimeout(() => { state.topoDidDrag = false; }, 0);
+    }
+  });
+
   el.searchInput.addEventListener("input", () => { state.searchQuery = el.searchInput.value.trim(); renderEventFeed(getDisplayedEvents()); });
 
   document.querySelectorAll("#ruleProfileFilters .pill-btn").forEach((pill) => pill.addEventListener("click", () => {
@@ -1378,9 +1845,34 @@
   el.btnExportHtml.addEventListener("click", () => { if (state.activeSessionId) window.open(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/export?format=html`, "_blank"); });
   el.btnExportJson.addEventListener("click", () => { if (state.activeSessionId) window.location.href = `/api/sessions/${encodeURIComponent(state.activeSessionId)}/export?format=json`; });
 
-  el.timelineSlider.addEventListener("input", () => { stopReplayTimer(); const v = Number(el.timelineSlider.value); state.replayIndex = v >= state.events.length ? null : v; renderAll(); });
+  el.timelineSlider.addEventListener("input", () => {
+    stopReplayTimer();
+    const v = Number(el.timelineSlider.value);
+    state.replayIndex = v >= state.events.length ? null : v;
+    const activeIdx = state.replayIndex === null ? state.events.length - 1 : v - 1;
+    const activeEvt = activeIdx >= 0 ? state.events[activeIdx] : null;
+    if (activeEvt) {
+      state.selectedEventId = activeEvt.id;
+      state.selectedPid = activeEvt.pid;
+      state.userPinnedEvent = true;
+      renderInspector(activeEvt);
+      fetchProcessInternals(activeEvt.pid);
+    } else {
+      state.userPinnedEvent = false;
+      state.selectedEventId = null;
+      renderInspector(null);
+    }
+    renderAll();
+    if (activeEvt) scrollToEventRow(activeEvt.id);
+  });
   el.btnReplayPlay.addEventListener("click", toggleReplay);
-  el.btnReturnLive.addEventListener("click", () => { stopReplayTimer(); state.replayIndex = null; renderAll(); });
+  el.btnReturnLive.addEventListener("click", () => {
+    stopReplayTimer();
+    state.replayIndex = null;
+    state.userPinnedEvent = false;
+    autoSelectForensicEvent(state.events, { force: true, pin: false });
+    renderAll();
+  });
 
   el.rawDrawerToggle.addEventListener("click", () => {
     const isHidden = el.rawKernelDrawer.classList.toggle("hidden");

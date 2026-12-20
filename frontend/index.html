@@ -167,22 +167,22 @@
         <!-- Unified Telemetry Ribbon (Kill-Chain + KPI Counters + Verdict) -->
         <section class="telemetry-ribbon" aria-label="Kill-chain progression and live telemetry metrics">
           <div class="kc-inline" id="killChainStepper" aria-label="Attack kill-chain progression">
-            <div class="kc-stage" data-stage="1" title="Target PID spawned &amp; tracked">
+            <div class="kc-stage" data-stage="1" role="button" tabindex="0" title="Click to filter Stage 01: Execution events">
               <span class="kc-num mono">01</span>
               <span class="kc-title">Execution</span>
             </div>
             <span class="kc-sep" aria-hidden="true">/</span>
-            <div class="kc-stage" data-stage="2" title="Sensitive or config paths read">
+            <div class="kc-stage" data-stage="2" role="button" tabindex="0" title="Click to filter Stage 02: File Recon events">
               <span class="kc-num mono">02</span>
               <span class="kc-title">Recon</span>
             </div>
             <span class="kc-sep" aria-hidden="true">/</span>
-            <div class="kc-stage" data-stage="3" title="Child execve subprocess activity">
+            <div class="kc-stage" data-stage="3" role="button" tabindex="0" title="Click to filter Stage 03: Subprocess events">
               <span class="kc-num mono">03</span>
               <span class="kc-title">Subprocess</span>
             </div>
             <span class="kc-sep" aria-hidden="true">/</span>
-            <div class="kc-stage" data-stage="4" title="Outbound C2 or deletion burst">
+            <div class="kc-stage" data-stage="4" role="button" tabindex="0" title="Click to filter Stage 04: Impact &amp; Exfil events">
               <span class="kc-num mono">04</span>
               <span class="kc-title">Impact</span>
             </div>
@@ -191,19 +191,19 @@
           <div class="ribbon-sep" aria-hidden="true"></div>
 
           <div class="kpi-ribbon">
-            <div class="kpi-item kpi-crit">
+            <div class="kpi-item kpi-crit" data-kpi-filter="alerts" role="button" tabindex="0" title="Click to filter Event Stream to Alerts (WARNING / CRITICAL)">
               <span class="kpi-lbl">Critical</span>
               <span class="kpi-val mono" id="kpiCritical">0</span>
             </div>
-            <div class="kpi-item">
+            <div class="kpi-item" data-kpi-filter="files" role="button" tabindex="0" title="Click to filter Event Stream to File events">
               <span class="kpi-lbl">Files</span>
               <span class="kpi-val mono" id="kpiFiles">0</span>
             </div>
-            <div class="kpi-item">
+            <div class="kpi-item" data-kpi-filter="processes" role="button" tabindex="0" title="Click to filter Event Stream to Process events">
               <span class="kpi-lbl">Processes</span>
               <span class="kpi-val mono" id="kpiProcs">0</span>
             </div>
-            <div class="kpi-item">
+            <div class="kpi-item" data-kpi-filter="network" role="button" tabindex="0" title="Click to filter Event Stream to Network events">
               <span class="kpi-lbl">Network</span>
               <span class="kpi-val mono" id="kpiNet">0</span>
             </div>
@@ -223,6 +223,7 @@
               <div class="pane-title-group">
                 <h2 class="pane-title">Event Stream</h2>
                 <span class="count-chip mono" id="visibleEventCount">0 / 0</span>
+                <button type="button" class="active-filter-chip hidden" id="activeFilterChip" title="Click to clear active filter"></button>
               </div>
 
               <div class="blast-radius-bar" id="blastRadiusMap" aria-label="Filesystem blast radius filter">
@@ -338,13 +339,14 @@
                 <p>Active processes, aggregated file bursts, and outbound sockets will materialize here with directional flow telemetry.</p>
               </div>
               <svg id="processTreeSvg" class="tree-svg" role="img" aria-label="Interactive live system topology graph"></svg>
+              <button type="button" class="topo-reset-btn hidden" id="topoResetBtn" title="Reset topology zoom and pan">Reset View</button>
             </div>
 
             <div class="topology-legend">
               <span><i class="legend-dot sev-safe"></i>Running</span>
               <span><i class="legend-dot sev-warn"></i>Frozen</span>
               <span><i class="legend-dot sev-crit"></i>Killed / Alert</span>
-              <span class="legend-hint">Hover to highlight path · Click PID for /proc PCB</span>
+              <span class="legend-hint">Hover to trace · Click Hub/PID/File · Drag/scroll</span>
             </div>
 
             <div class="pcb-dock" id="pcbInspector">
