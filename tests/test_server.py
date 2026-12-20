@@ -16,8 +16,7 @@ def test_health_profiles_and_index(tmp_path: Path) -> None:
     assert idx.status_code == 200
     assert b"AEGIS" in idx.data
     assert b"Autonomous eBPF Guard &amp; Inspection System" in idx.data
-    assert b"RUNTIME CONTAINMENT" in idx.data or b"Runtime Containment" in idx.data
-    assert b"bgMeshCanvas" in idx.data
+    assert b"command-shell" in idx.data
     assert b"killChainStepper" in idx.data
     assert b"blastRadiusMap" in idx.data
     assert b"rawKernelDrawer" in idx.data
@@ -25,11 +24,10 @@ def test_health_profiles_and_index(tmp_path: Path) -> None:
 
     css = client.get("/styles.css")
     assert css.status_code == 200
-    assert b"#0E201B" in css.data
-    assert b"#FAF8F2" in css.data
-    assert b"#E58C5A" in css.data
-    assert b"#B84A24" in css.data
-    assert b"min(95vw, 1680px)" in css.data
+    assert b"#09090B" in css.data
+    assert b"#111114" in css.data
+    assert b"#F59E0B" in css.data
+    assert b"tabular-nums" in css.data
     assert b"backdrop-filter" in css.data
 
     js = client.get("/app.js")

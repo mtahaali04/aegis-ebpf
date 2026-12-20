@@ -32,13 +32,7 @@
     rules: [],
     ruleProfileFilter: "all",
     sessionsList: [],
-    // Full-page canvas mesh state
-    meshPaused: reducedMotion,
-    threatPulseUntil: 0,
-    meshNodes: [],
-    meshRaf: null,
-    meshWidth: 1440,
-    meshHeight: 900,
+    threatFlashTimer: null,
     // Topology hover
     hoveredNodeId: null,
   };
@@ -46,10 +40,6 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     html: document.documentElement,
-    bgMeshCanvas: $("bgMeshCanvas"),
-    meshToggleBtn: $("meshToggleBtn"),
-    meshToggleLabel: $("meshToggleLabel"),
-    meshToggleIcon: $("meshToggleIcon"),
     modeBadgeText: $("modeBadgeText"),
     connDot: $("connDot"),
     themeToggle: $("themeToggle"),
@@ -179,137 +169,13 @@
     return iso;
   }
 
-  // ══════════════════════════════════════════════════════════════════════
-  // Full-Page Theme-Aware Reactive Animated Mesh (<canvas>)
-  //   Light Mode: Warm Orange / Terracotta mesh on Alabaster
-  //   Dark Mode:  Crisp White / Sage mesh on Deep Forest
-  // ══════════════════════════════════════════════════════════════════════
-  function sizeMeshCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    state.meshWidth = w;
-    state.meshHeight = h;
-    el.bgMeshCanvas.width = Math.round(w * dpr);
-    el.bgMeshCanvas.height = Math.round(h * dpr);
-    const ctx = el.bgMeshCanvas.getContext("2d");
-    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-
-  function buildMeshNodes(w, h) {
-    const count = Math.min(90, Math.max(70, Math.round((w * h) / 16000)));
-    state.meshNodes = [];
-    for (let i = 0; i < count; i += 1) {
-      const seed = ((i + 1) * 9301 + 49297) % 233280;
-      const frac = seed / 233280;
-      const accent = i % 5 === 0;
-      state.meshNodes.push({
-        x: ((i * 73 + frac * w * 0.65) % w),
-        y: ((i * 59 + ((frac * 7.3) % 1) * h) % h),
-        vx: (i % 2 === 0 ? 1 : -1) * (0.16 + (i % 5) * 0.045),
-        vy: (i % 3 === 0 ? 1 : -1) * (0.12 + (i % 4) * 0.04),
-        r: accent ? 3.4 : 2.2 + (i % 4) * 0.35,
-        accent,
-      });
-    }
-  }
-
-  function initBgMesh() {
-    sizeMeshCanvas();
-    buildMeshNodes(state.meshWidth, state.meshHeight);
-    window.addEventListener("resize", () => {
-      sizeMeshCanvas();
-      buildMeshNodes(state.meshWidth, state.meshHeight);
-      drawBgMeshFrame();
-    });
-    drawBgMeshFrame();
-    if (!state.meshPaused) startBgMeshLoop();
-    updateMeshToggleUI();
-  }
-
-  function drawBgMeshFrame() {
-    const ctx = el.bgMeshCanvas.getContext("2d");
-    if (!ctx) return;
-    const w = state.meshWidth;
-    const h = state.meshHeight;
-    ctx.clearRect(0, 0, w, h);
-
-    const now = performance.now();
-    const isThreat = now < state.threatPulseUntil;
-    const isLight = state.theme === "light";
-    const nodes = state.meshNodes;
-
-    if (!state.meshPaused) {
-      for (const n of nodes) {
-        n.x += n.vx;
-        n.y += n.vy;
-        if (n.x < 4) { n.x = 4; n.vx = Math.abs(n.vx); }
-        if (n.x > w - 4) { n.x = w - 4; n.vx = -Math.abs(n.vx); }
-        if (n.y < 4) { n.y = 4; n.vy = Math.abs(n.vy); }
-        if (n.y > h - 4) { n.y = h - 4; n.vy = -Math.abs(n.vy); }
-      }
-    }
-
-    const maxDist = 205;
-    ctx.lineWidth = isThreat ? 1.5 : 1.25;
-    for (let i = 0; i < nodes.length; i += 1) {
-      const a = nodes[i];
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        const b = nodes[j];
-        const dist = Math.hypot(a.x - b.x, a.y - b.y);
-        if (dist < maxDist) {
-          const fade = 1 - dist / maxDist;
-          if (isThreat) {
-            ctx.strokeStyle = `rgba(220, 38, 38, ${(0.52 * fade).toFixed(3)})`;
-          } else if (isLight) {
-            ctx.strokeStyle = `rgba(184, 74, 36, ${(0.42 * fade).toFixed(3)})`;
-          } else {
-            ctx.strokeStyle = `rgba(244, 247, 245, ${(0.26 * fade).toFixed(3)})`;
-          }
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      }
-    }
-
-    for (const n of nodes) {
-      if (isThreat) {
-        ctx.fillStyle = n.accent ? "rgba(220, 38, 38, 0.85)" : "rgba(229, 140, 90, 0.75)";
-      } else if (isLight) {
-        ctx.fillStyle = n.accent ? "rgba(22, 78, 63, 0.55)" : "rgba(184, 74, 36, 0.78)";
-      } else {
-        ctx.fillStyle = n.accent ? "rgba(229, 140, 90, 0.75)" : "rgba(244, 247, 245, 0.65)";
-      }
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, isThreat && n.accent ? n.r + 0.8 : n.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  function startBgMeshLoop() {
-    cancelAnimationFrame(state.meshRaf);
-    const tick = () => {
-      drawBgMeshFrame();
-      if (!state.meshPaused || performance.now() < state.threatPulseUntil) {
-        state.meshRaf = requestAnimationFrame(tick);
-      }
-    };
-    state.meshRaf = requestAnimationFrame(tick);
-  }
-
+  // ── Dynamic Threat Atmosphere (Top Edge Laser & Critical Pulse) ───────
   function triggerHeroThreatPulse() {
-    state.threatPulseUntil = performance.now() + 1200;
-    startBgMeshLoop();
-    setTimeout(() => drawBgMeshFrame(), 1250);
-  }
-
-  function updateMeshToggleUI() {
-    el.meshToggleLabel.textContent = state.meshPaused ? "Resume Mesh" : "Pause Mesh";
-    el.meshToggleIcon.innerHTML = state.meshPaused
-      ? `<polygon points="6 4 20 12 6 20 6 4"></polygon>`
-      : `<rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect>`;
+    document.body.classList.add("critical-flash");
+    clearTimeout(state.threatFlashTimer);
+    state.threatFlashTimer = setTimeout(() => {
+      document.body.classList.remove("critical-flash");
+    }, 1200);
   }
 
   // ── Theme, Tabs & Speed ───────────────────────────────────────────────
@@ -318,7 +184,6 @@
     el.html.setAttribute("data-theme", state.theme);
     el.themeToggleLabel.textContent = state.theme === "dark" ? "Light" : "Dark";
     localStorage.setItem("xray-theme", state.theme);
-    drawBgMeshFrame();
     const displayed = getDisplayedEvents();
     renderTopology(displayed);
     renderAnalytics(displayed);
@@ -485,6 +350,7 @@
     el.kpiNet.textContent = String(s.net);
     el.riskCard.setAttribute("data-risk", s.risk);
     el.riskBadge.textContent = s.risk;
+    document.body.classList.toggle("threat-malicious", s.risk === "MALICIOUS");
     el.riskSubtext.textContent =
       events.length === 0 ? "Awaiting live telemetry" :
       s.risk === "MALICIOUS" ? `${s.critical} critical, ${s.warnings} warning` :
@@ -725,7 +591,42 @@
       });
     }
 
-    let edgeMarkup = "";
+    let edgeMarkup = `
+      <defs>
+        <linearGradient id="glassNodeDark" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="rgba(24,24,27,0.92)" />
+          <stop offset="100%" stop-color="rgba(14,14,17,0.96)" />
+        </linearGradient>
+        <linearGradient id="glassHubDark" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="rgba(34,26,18,0.94)" />
+          <stop offset="100%" stop-color="rgba(14,14,17,0.98)" />
+        </linearGradient>
+        <linearGradient id="glassNodeLight" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="rgba(255,255,255,0.98)" />
+          <stop offset="100%" stop-color="rgba(244,244,246,0.96)" />
+        </linearGradient>
+        <filter id="glowAmber" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="2.5" result="blur" />
+          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        <filter id="glowCrimson" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="2.8" result="blur" />
+          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        <filter id="glowEmerald" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="2.2" result="blur" />
+          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+        </filter>
+        <filter id="nodeGlowAmber" x="-30%" y="-40%" width="160%" height="180%">
+          <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#F59E0B" flood-opacity="0.28" />
+        </filter>
+        <filter id="nodeGlowEmerald" x="-30%" y="-40%" width="160%" height="180%">
+          <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#10B981" flood-opacity="0.22" />
+        </filter>
+        <filter id="nodeGlowCrimson" x="-30%" y="-40%" width="160%" height="180%">
+          <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#EF4444" flood-opacity="0.32" />
+        </filter>
+      </defs>`;
     const placedBadges = [];
     edges.forEach((ed, idx) => {
       const a = coords.get(ed.from), b = coords.get(ed.to);
@@ -738,60 +639,89 @@
       const isFrozen = pState === "paused" || pState === "killed";
       const dimCls = state.hoveredNodeId && !(connectedSet.has(ed.from) && connectedSet.has(ed.to)) ? "dimmed" : "";
       const stroke = isFrozen
-        ? (pState === "killed" ? "#DC2626" : "#D97706")
-        : ed.sev === "CRITICAL" ? "#DC2626"
-        : ed.kind === "net" ? "#E58C5A"
-        : ed.kind === "file" ? "#0EA5E9"
-        : accent;
+        ? (pState === "killed" ? "#EF4444" : "#F59E0B")
+        : ed.sev === "CRITICAL" ? "#EF4444"
+        : ed.kind === "net" ? "#F59E0B"
+        : ed.kind === "file" ? "#38BDF8"
+        : "#10B981";
+      const glowId = isFrozen
+        ? (pState === "killed" ? "glowCrimson" : "glowAmber")
+        : ed.sev === "CRITICAL" ? "glowCrimson"
+        : ed.kind === "net" ? "glowAmber"
+        : "glowEmerald";
       const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
-      edgeMarkup += `<path id="${pathId}" class="topo-edge ${isFrozen ? "frozen" : "flowing"} ${dimCls}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="${isFrozen ? 0.92 : 0.72}" stroke-width="${ed.sev === "CRITICAL" ? 2 : 1.5}" />`;
 
-      if (!isFrozen && !dimCls && !reducedMotion) {
-        edgeMarkup += `<circle r="3" fill="${stroke}"><animateMotion dur="${(1.8 / state.speed).toFixed(2)}s" repeatCount="indefinite"><mpath href="#${pathId}"/></animateMotion></circle>`;
+      // Subtle base connector track
+      edgeMarkup += `<path id="${pathId}" class="topo-edge ${isFrozen ? "frozen" : ""} ${dimCls}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="${isFrozen ? 0.55 : 0.28}" stroke-width="${ed.sev === "CRITICAL" ? 1.8 : 1.35}" />`;
+
+      // Smooth CSS-animated light-pulse overlay + glowing orb for active edges
+      if (!isFrozen && !reducedMotion) {
+        edgeMarkup += `<path class="topo-edge-pulse ${dimCls}" d="${d}" fill="none" stroke="${stroke}" stroke-opacity="0.92" stroke-width="${ed.sev === "CRITICAL" ? 2.1 : 1.7}" stroke-linecap="round" style="animation-duration:${(1.35 / state.speed).toFixed(2)}s" />`;
+        if (!dimCls) {
+          edgeMarkup += `<circle r="2.8" fill="${stroke}" filter="url(#${glowId})"><animateMotion dur="${(1.7 / state.speed).toFixed(2)}s" repeatCount="indefinite"><mpath href="#${pathId}"/></animateMotion></circle>`;
+        }
       }
 
+      // Centered BLOCKED / FROZEN pill badge with opaque #09090B backdrop (zero line/text collision)
       if (isFrozen && ed.from.startsWith("p-")) {
-        const candidates = [0.5, 0.64, 0.36, 0.74, 0.26];
+        const candidates = [0.5, 0.68, 0.32, 0.78, 0.22];
         let pt = cubicPoint(x1, y1, midX, y1, midX, y2, x2, y2, 0.5);
         for (const t of candidates) {
           const cand = cubicPoint(x1, y1, midX, y1, midX, y2, x2, y2, t);
-          if (!placedBadges.some((pb) => Math.abs(pb.x - cand.x) < 62 && Math.abs(pb.y - cand.y) < 22)) {
+          if (!placedBadges.some((pb) => Math.abs(pb.x - cand.x) < 76 && Math.abs(pb.y - cand.y) < 24)) {
             pt = cand;
             break;
           }
         }
         placedBadges.push(pt);
-        const bCol = pState === "killed" ? "#DC2626" : "#D97706";
-        edgeMarkup += `<line x1="${pt.x.toFixed(1)}" y1="${(pt.y - 9).toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${(pt.y + 9).toFixed(1)}" stroke="${bCol}" stroke-width="2.8" stroke-linecap="round" />`;
-        edgeMarkup += `<rect x="${(pt.x - 29).toFixed(1)}" y="${(pt.y - 22).toFixed(1)}" width="58" height="14" rx="7" fill="${bCol}" />`;
-        edgeMarkup += `<text x="${pt.x.toFixed(1)}" y="${(pt.y - 12.2).toFixed(1)}" text-anchor="middle" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="7.5" font-weight="700" letter-spacing="0.04em">${pState === "killed" ? "BLOCKED" : "FROZEN"}</text>`;
+        const bCol = pState === "killed" ? "#EF4444" : "#F59E0B";
+        const pillBg = isDark ? "#09090B" : "#FFFFFF";
+        const label = pState === "killed" ? "BLOCKED" : "FROZEN";
+        edgeMarkup += `<g class="barrier-badge ${dimCls}">`;
+        edgeMarkup += `<rect x="${(pt.x - 36).toFixed(1)}" y="${(pt.y - 10).toFixed(1)}" width="72" height="20" rx="10" fill="${pillBg}" stroke="${bCol}" stroke-width="1.25" />`;
+        edgeMarkup += `<circle cx="${(pt.x - 24).toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${bCol}" />`;
+        edgeMarkup += `<text x="${(pt.x + 5).toFixed(1)}" y="${(pt.y + 3).toFixed(1)}" text-anchor="middle" fill="${bCol}" font-family="JetBrains Mono, monospace" font-size="8" font-weight="700" letter-spacing="0.06em">${label}</text>`;
+        edgeMarkup += `</g>`;
       }
     });
 
     const hc = coords.get(hubId);
     const hubDim = state.hoveredNodeId && !connectedSet.has(hubId) ? "dimmed" : "";
+    const glassFill = isDark ? "url(#glassNodeDark)" : "url(#glassNodeLight)";
+    const hubFill = isDark ? "url(#glassHubDark)" : "#0E0F12";
     let nodeMarkup = `
-      <g class="topo-node ${hubDim}" data-node-id="${hubId}" transform="translate(${hc.x}, ${hc.y})">
-        <rect class="node-box" width="${hc.w}" height="${hc.h}" rx="10" fill="${isDark ? "#102821" : "#164E3F"}" stroke="#E58C5A" stroke-width="1.6" />
-        <circle cx="16" cy="24" r="4.5" fill="#E58C5A" />
-        <text x="27" y="28" fill="#F4F7F5" font-family="Inter, sans-serif" font-size="11.5" font-weight="700">eBPF Hub</text>
-        <text x="16" y="46" fill="#B8C7C1" font-family="JetBrains Mono, monospace" font-size="9.5">6 kernel hooks</text>
+      <g class="topo-node ${hubDim}" data-node-id="${hubId}" transform="translate(${hc.x}, ${hc.y})" filter="url(#nodeGlowAmber)">
+        <rect class="node-box" width="${hc.w}" height="${hc.h}" rx="9" fill="${hubFill}" stroke="#F59E0B" stroke-width="1.35" />
+        <line x1="10" y1="1.2" x2="${hc.w - 10}" y2="1.2" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+        <circle cx="16" cy="24" r="4" fill="#F59E0B" filter="url(#glowAmber)" />
+        <text x="27" y="28" fill="#F4F4F5" font-family="Inter, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.02em">eBPF Hub</text>
+        <text x="16" y="46" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9.5">6 kernel hooks</text>
       </g>`;
 
     for (const p of procs) {
       const c = coords.get(p.id);
       const pState = (state.processStates[p.pid] || "running").toLowerCase();
-      const sColor = pState === "killed" ? "#DC2626" : pState === "paused" ? "#D97706" : "#10B981";
-      const sBg = pState === "killed" ? "rgba(220,38,38,0.18)" : pState === "paused" ? "rgba(217,119,6,0.2)" : "rgba(16,185,129,0.18)";
+      const sColor = pState === "killed" ? "#EF4444" : pState === "paused" ? "#F59E0B" : "#10B981";
+      const sBg = pState === "killed" ? "rgba(239,68,68,0.16)" : pState === "paused" ? "rgba(245,158,11,0.16)" : "rgba(16,185,129,0.14)";
       const sel = state.selectedPid === p.pid ? "selected" : "";
       const dim = state.hoveredNodeId && !connectedSet.has(p.id) ? "dimmed" : "";
+      const borderCol = pState === "killed" || p.maxSeverity === "CRITICAL"
+        ? "rgba(239,68,68,0.72)"
+        : pState === "paused" ? "rgba(245,158,11,0.72)"
+        : styles.getPropertyValue("--node-stroke").trim();
+      const glow = pState === "killed" || p.maxSeverity === "CRITICAL" ? "glowCrimson" : pState === "paused" ? "glowAmber" : "glowEmerald";
+      const ambient = pState === "killed" || p.maxSeverity === "CRITICAL"
+        ? "nodeGlowCrimson"
+        : pState === "paused" ? "nodeGlowAmber"
+        : "nodeGlowEmerald";
       nodeMarkup += `
-        <g class="topo-node ${sel} ${dim}" data-node-id="${p.id}" data-pid="${p.pid}" transform="translate(${c.x}, ${c.y})">
-          <rect class="node-box" width="${c.w}" height="${c.h}" rx="9" fill="${nodeBg}" stroke="${p.maxSeverity === "CRITICAL" ? "#DC2626" : styles.getPropertyValue("--node-stroke").trim()}" stroke-width="1.3" />
-          <circle cx="14" cy="22" r="4" fill="${sColor}" />
+        <g class="topo-node ${sel} ${dim}" data-node-id="${p.id}" data-pid="${p.pid}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
+          <rect class="node-box" width="${c.w}" height="${c.h}" rx="9" fill="${glassFill}" stroke="${borderCol}" stroke-width="1.2" />
+          <line x1="10" y1="1.2" x2="${c.w - 10}" y2="1.2" stroke="rgba(255,255,255,${isDark ? "0.14" : "0"})" stroke-width="1" />
+          <circle cx="14" cy="22" r="3.8" fill="${sColor}" filter="url(#${glow})" />
           <text x="24" y="26" fill="${textPrimary}" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">${escapeHtml(p.comm.slice(0, 11))}</text>
-          <rect x="130" y="12" width="58" height="19" rx="9.5" fill="${sBg}" stroke="${sColor}" stroke-width="0.9" />
-          <text x="159" y="24.5" text-anchor="middle" fill="${sColor}" font-family="Inter, sans-serif" font-size="8.5" font-weight="700" letter-spacing="0.05em">${pState.toUpperCase()}</text>
+          <rect x="130" y="12" width="58" height="19" rx="4" fill="${sBg}" stroke="${sColor}" stroke-width="0.85" />
+          <text x="159" y="24.5" text-anchor="middle" fill="${sColor}" font-family="JetBrains Mono, monospace" font-size="8" font-weight="700" letter-spacing="0.05em">${pState.toUpperCase()}</text>
           <line x1="12" y1="38" x2="${c.w - 12}" y2="38" stroke="${divider}" stroke-width="1" />
           <text x="12" y="53" fill="${textMuted}" font-family="JetBrains Mono, monospace" font-size="10">PID ${p.pid}</text>
           <text x="${c.w - 12}" y="53" text-anchor="end" fill="${textMuted}" font-family="JetBrains Mono, monospace" font-size="10">${p.count} evts</text>
@@ -801,17 +731,19 @@
     for (const r of visibleResources) {
       const c = coords.get(r.id);
       const dim = state.hoveredNodeId && !connectedSet.has(r.id) ? "dimmed" : "";
-      const col = r.kind === "net" ? "#E58C5A" : "#DC2626";
+      const col = r.kind === "net" ? "#F59E0B" : "#EF4444";
+      const ambient = r.kind === "net" ? "nodeGlowAmber" : "nodeGlowCrimson";
       const tag = r.kind === "net" ? "SOCKET" : (r.badgeCount ? "DIR BURST" : "FILE");
       const shortLbl = r.label.length > 26 ? "…" + r.label.slice(-25) : r.label;
       const badgeMarkup = r.badgeCount
-        ? `<rect x="${c.w - 60}" y="6" width="52" height="15" rx="7.5" fill="${col}" /><text x="${c.w - 34}" y="16.5" text-anchor="middle" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="8" font-weight="700">${escapeHtml(r.badgeCount)}</text>`
+        ? `<rect x="${c.w - 60}" y="6" width="52" height="15" rx="4" fill="${col}" /><text x="${c.w - 34}" y="16.5" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="7.5" font-weight="700">${escapeHtml(r.badgeCount)}</text>`
         : "";
       nodeMarkup += `
-        <g class="topo-node ${dim}" data-node-id="${r.id}" transform="translate(${c.x}, ${c.y})">
+        <g class="topo-node ${dim}" data-node-id="${r.id}" transform="translate(${c.x}, ${c.y})" filter="url(#${ambient})">
           <title>${escapeHtml(r.tooltip)}</title>
-          <rect class="node-box" width="${c.w}" height="${c.h}" rx="8" fill="${nodeBg}" stroke="${col}" stroke-width="1.2" />
-          <text x="10" y="17" fill="${col}" font-family="Inter, sans-serif" font-size="8.5" font-weight="700" letter-spacing="0.06em">${tag}</text>
+          <rect class="node-box" width="${c.w}" height="${c.h}" rx="8" fill="${glassFill}" stroke="${col}" stroke-opacity="0.72" stroke-width="1.15" />
+          <line x1="9" y1="1.2" x2="${c.w - 9}" y2="1.2" stroke="rgba(255,255,255,${isDark ? "0.1" : "0"})" stroke-width="1" />
+          <text x="10" y="17" fill="${col}" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="700" letter-spacing="0.06em">${tag}</text>
           ${badgeMarkup}
           <text x="10" y="33" fill="${textPrimary}" font-family="JetBrains Mono, monospace" font-size="9.5">${escapeHtml(shortLbl)}</text>
         </g>`;
@@ -1379,11 +1311,6 @@
   }
 
   // Wire Event Listeners
-  el.meshToggleBtn.addEventListener("click", () => {
-    state.meshPaused = !state.meshPaused;
-    updateMeshToggleUI();
-    if (!state.meshPaused) startBgMeshLoop();
-  });
   el.themeToggle.addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   document.querySelectorAll(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab"))));
   el.subtabChartsBtn.addEventListener("click", () => switchAnalyticsSubtab("charts"));
@@ -1469,7 +1396,6 @@
 
   // Boot
   applyTheme(state.theme);
-  initBgMesh();
   refreshHealth();
   refreshSessions();
   refreshRules();
