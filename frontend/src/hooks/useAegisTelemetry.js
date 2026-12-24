@@ -1,0 +1,738 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { io } from "socket.io-client";
+import { apiFetch, computeKillChain, computeSummary, matchesEventFilters, selectBestEvent } from "../lib/telemetry";
+
+export function useAegisTelemetry() {
+  const [, startTransition] = useTransition();
+
+  const [theme, setTheme] = useState(() => localStorage.getItem("xray-theme") || "dark");
+  const [activeTab, setActiveTab] = useState("monitor");
+  const [analyticsSubtab, setAnalyticsSubtab] = useState("charts");
+
+  const [mode, setMode] = useState("mock");
+  const [connected, setConnected] = useState(false);
+  const [targetMode, setTargetMode] = useState("cmd");
+  const [targetInput, setTargetInput] = useState("");
+  const [profile, setProfile] = useState("strict");
+  const [scenario, setScenario] = useState("credential_stealer");
+  const [autoFreeze, setAutoFreeze] = useState(false);
+  const [speed, setSpeedState] = useState(1);
+
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [sessionRunning, setSessionRunning] = useState(false);
+  const [sessionsList, setSessionsList] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [processStates, setProcessStates] = useState({});
+  const [pcbData, setPcbData] = useState(null);
+
+  const [selectedPid, setSelectedPid] = useState(null);
+  const [selectedEventId, setSelectedEventId] = useState(null);
+  const [userPinnedEvent, setUserPinnedEvent] = useState(false);
+
+  const [activeFilter, setActiveFilter] = useState("all");
+  const [activeStageFilter, setActiveStageFilter] = useState(null);
+  const [activeZoneFilter, setActiveZoneFilter] = useState(null);
+  const [activeNodeFilter, setActiveNodeFilter] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [replayIndex, setReplayIndex] = useState(null);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [criticalFlash, setCriticalFlash] = useState(false);
+
+  const [rules, setRules] = useState([]);
+  const [ruleProfileFilter, setRuleProfileFilter] = useState("all");
+  const [kernelStatus, setKernelStatus] = useState(null);
+  const [diffData, setDiffData] = useState(null);
+
+  const [freezeQueue, setFreezeQueue] = useState([]);
+  const [activeFreeze, setActiveFreeze] = useState(null);
+  const [toast, setToast] = useState("");
+
+  // Refs for race-free, batched high-frequency Socket.IO updates (50ms flush window)
+  const activeSessionRef = useRef(null);
+  const userPinnedRef = useRef(false);
+  const selectedPidRef = useRef(null);
+  const selectedEventIdRef = useRef(null);
+  const activeTabRef = useRef("monitor");
+  const speedRef = useRef(1);
+  const socketRef = useRef(null);
+  const incomingQueueRef = useRef([]);
+  const flushTimerRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const replayTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const flashTimerRef = useRef(null);
+
+  useEffect(() => { activeSessionRef.current = activeSessionId; }, [activeSessionId]);
+  useEffect(() => { userPinnedRef.current = userPinnedEvent; }, [userPinnedEvent]);
+  useEffect(() => { selectedPidRef.current = selectedPid; }, [selectedPid]);
+  useEffect(() => { selectedEventIdRef.current = selectedEventId; }, [selectedEventId]);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+  useEffect(() => { speedRef.current = speed; }, [speed]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("xray-theme", theme);
+  }, [theme]);
+
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(""), 2800);
+  }, []);
+
+  const triggerThreatFlash = useCallback(() => {
+    setCriticalFlash(true);
+    clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setCriticalFlash(false), 1200);
+  }, []);
+
+  const fetchProcessInternals = useCallback(async (pid, sidOverride = null) => {
+    if (!pid) return;
+    const sid = sidOverride ?? activeSessionRef.current;
+    try {
+      const qs = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+      const data = await apiFetch(`/api/process/${pid}/internals${qs}`);
+      if (selectedPidRef.current === pid || selectedPidRef.current === null) {
+        setPcbData(data);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const refreshHealth = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/health");
+      setMode(data.mode || "mock");
+      setConnected(true);
+    } catch {
+      setMode("offline");
+      setConnected(false);
+    }
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/sessions");
+      setSessionsList(data.sessions || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshRules = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/rules");
+      setRules(data.rules || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshKernelStatus = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/kernel/status");
+      setKernelStatus(data);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const runQuickDiff = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/sessions/diff?preset=clean_vs_infected");
+      setDiffData(data);
+    } catch (err) {
+      showToast(`Diff error: ${err.message}`);
+    }
+  }, [showToast]);
+
+  const runCustomDiff = useCallback(async (baseline, target) => {
+    try {
+      const data = await apiFetch(
+        `/api/sessions/diff?baseline=${encodeURIComponent(baseline || "clean-baseline")}&target=${encodeURIComponent(target || "infected-preset")}`
+      );
+      setDiffData(data);
+    } catch (err) {
+      showToast(`Diff error: ${err.message}`);
+    }
+  }, [showToast]);
+
+  const stopReplay = useCallback(() => {
+    if (replayTimerRef.current) {
+      clearInterval(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    setIsReplaying(false);
+  }, []);
+
+  const flushIncomingEvents = useCallback(() => {
+    flushTimerRef.current = null;
+    const batch = incomingQueueRef.current.splice(0);
+    if (!batch.length) return;
+
+    const currentSid = activeSessionRef.current;
+    const relevant = batch.filter((item) => item.session_id === currentSid).map((item) => item.event);
+    if (!relevant.length) return;
+
+    const hasCrit = relevant.some((e) => e.severity === "CRITICAL");
+    if (hasCrit) triggerThreatFlash();
+
+    startTransition(() => {
+      setEvents((prev) => {
+        const merged = new Map();
+        for (const e of prev) merged.set(e.id, e);
+        for (const e of relevant) merged.set(e.id, e);
+        const next = Array.from(merged.values()).sort((a, b) => Number(a.id) - Number(b.id));
+
+        if (!userPinnedRef.current && (hasCrit || selectedEventIdRef.current === null)) {
+          const best = selectBestEvent(next);
+          if (best) {
+            setSelectedEventId(best.id);
+            setSelectedPid(best.pid);
+            fetchProcessInternals(best.pid, currentSid);
+          }
+        }
+        return next;
+      });
+
+      setProcessStates((prev) => {
+        let changed = false;
+        const copy = { ...prev };
+        for (const e of relevant) {
+          if (!copy[e.pid]) {
+            copy[e.pid] = "running";
+            changed = true;
+          }
+        }
+        return changed ? copy : prev;
+      });
+    });
+
+    if (activeTabRef.current === "kernel") {
+      refreshKernelStatus();
+    }
+  }, [fetchProcessInternals, refreshKernelStatus, startTransition, triggerThreatFlash]);
+
+  const enqueueIncomingEvent = useCallback(
+    (msg) => {
+      incomingQueueRef.current.push(msg);
+      if (!flushTimerRef.current) {
+        flushTimerRef.current = setTimeout(flushIncomingEvents, 50);
+      }
+    },
+    [flushIncomingEvents]
+  );
+
+  const enqueueFreeze = useCallback(
+    (prompt) => {
+      triggerThreatFlash();
+      setActiveFreeze((cur) => {
+        if (!cur) return prompt;
+        setFreezeQueue((q) => [...q, prompt]);
+        return cur;
+      });
+    },
+    [triggerThreatFlash]
+  );
+
+  const startPollingFallback = useCallback(
+    (sessionId) => {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = setInterval(async () => {
+        if (activeSessionRef.current !== sessionId) {
+          clearInterval(pollTimerRef.current);
+          return;
+        }
+        try {
+          const data = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
+          const nextEvents = data.events || [];
+          setEvents(nextEvents);
+          setSessionRunning(data.session?.status === "running");
+          if (!userPinnedRef.current && nextEvents.length) {
+            const best = selectBestEvent(nextEvents);
+            if (best) {
+              setSelectedEventId(best.id);
+              setSelectedPid(best.pid);
+              fetchProcessInternals(best.pid, sessionId);
+            }
+          }
+          if (activeTabRef.current === "kernel") refreshKernelStatus();
+          if (data.session?.status !== "running") {
+            clearInterval(pollTimerRef.current);
+            refreshSessions();
+          }
+        } catch {
+          clearInterval(pollTimerRef.current);
+        }
+      }, 400);
+    },
+    [fetchProcessInternals, refreshKernelStatus, refreshSessions]
+  );
+
+  // Socket.IO connection (same-origin: proxied by Vite in dev, served by Flask in prod)
+  useEffect(() => {
+    refreshHealth();
+    refreshSessions();
+    refreshRules();
+    refreshKernelStatus();
+
+    const socket = io({ transports: ["websocket", "polling"] });
+    socketRef.current = socket;
+
+    socket.on("connect", () => setConnected(true));
+    socket.on("disconnect", () => setConnected(false));
+    socket.on("server_status", (info) => {
+      setMode(info.mode || "mock");
+      setConnected(true);
+    });
+    socket.on("telemetry_event", (msg) => {
+      enqueueIncomingEvent(msg);
+    });
+    socket.on("FREEZE_PROMPT", (prompt) => {
+      if (prompt.session_id && activeSessionRef.current && prompt.session_id !== activeSessionRef.current) return;
+      setProcessStates((prev) => ({ ...prev, [prompt.pid]: "paused" }));
+      enqueueFreeze(prompt);
+    });
+    socket.on("process_state", (msg) => {
+      if (msg.session_id && activeSessionRef.current && msg.session_id !== activeSessionRef.current) return;
+      if (msg.pid != null && msg.state) {
+        setProcessStates((prev) => ({ ...prev, [msg.pid]: msg.state }));
+        if (Number(msg.pid) === selectedPidRef.current) {
+          fetchProcessInternals(Number(msg.pid));
+        }
+      }
+    });
+    socket.on("rules_updated", () => refreshRules());
+    socket.on("session_completed", (msg) => {
+      if (msg.session_id !== activeSessionRef.current) return;
+      flushIncomingEvents();
+      setSessionRunning(false);
+      refreshSessions();
+      refreshKernelStatus();
+      showToast(`Session ${msg.session_id} ${msg.status}.`);
+    });
+
+    return () => {
+      clearTimeout(flushTimerRef.current);
+      clearInterval(pollTimerRef.current);
+      clearInterval(replayTimerRef.current);
+      clearTimeout(toastTimerRef.current);
+      clearTimeout(flashTimerRef.current);
+      socket.disconnect();
+    };
+  }, [
+    enqueueFreeze,
+    enqueueIncomingEvent,
+    fetchProcessInternals,
+    flushIncomingEvents,
+    refreshHealth,
+    refreshKernelStatus,
+    refreshRules,
+    refreshSessions,
+    showToast,
+  ]);
+
+  const loadSession = useCallback(
+    async (sessionId) => {
+      if (!sessionId) return;
+      stopReplay();
+      incomingQueueRef.current = [];
+      try {
+        const data = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
+        const loadedEvents = data.events || [];
+        const isRunning = data.session?.status === "running";
+
+        activeSessionRef.current = sessionId;
+        setActiveSessionId(sessionId);
+        setEvents(loadedEvents);
+        setProcessStates({});
+        setFreezeQueue([]);
+        setActiveFreeze(null);
+        setSessionRunning(isRunning);
+        setReplayIndex(null);
+        setUserPinnedEvent(false);
+        setActiveStageFilter(null);
+        setActiveNodeFilter(null);
+        setActiveZoneFilter(null);
+
+        if (isRunning) {
+          try {
+            const kern = await apiFetch("/api/kernel/status");
+            const nextStates = {};
+            for (const tp of kern.tracked_pids || []) {
+              if (tp.session_id === sessionId && tp.state && tp.state !== "unknown") {
+                nextStates[tp.pid] = tp.state;
+              }
+            }
+            setProcessStates(nextStates);
+          } catch {
+            // ignore
+          }
+        }
+
+        const best = selectBestEvent(loadedEvents);
+        if (best) {
+          setSelectedEventId(best.id);
+          setSelectedPid(best.pid);
+          fetchProcessInternals(best.pid, sessionId);
+        } else {
+          setSelectedEventId(null);
+          setSelectedPid(null);
+          setPcbData(null);
+        }
+      } catch (err) {
+        showToast(`Load failed: ${err.message}`);
+      }
+    },
+    [fetchProcessInternals, showToast, stopReplay]
+  );
+
+  const startSession = useCallback(
+    async ({ scenarioOverride = null } = {}) => {
+      stopReplay();
+      incomingQueueRef.current = [];
+      const payload = { profile, auto_freeze: autoFreeze, speed };
+      if (scenarioOverride) {
+        payload.scenario = scenarioOverride;
+        payload.demo = true;
+      } else {
+        const raw = targetInput.trim();
+        if (!raw) {
+          showToast("Enter a target command or PID first.");
+          return;
+        }
+        if (targetMode === "pid") {
+          const pidNum = Number(raw);
+          if (!Number.isInteger(pidNum) || pidNum <= 0) {
+            showToast("Enter a valid positive integer PID.");
+            return;
+          }
+          payload.pid = pidNum;
+        } else {
+          payload.command = raw;
+        }
+      }
+
+      try {
+        setEvents([]);
+        setProcessStates({});
+        setFreezeQueue([]);
+        setActiveFreeze(null);
+        setSelectedPid(null);
+        setSelectedEventId(null);
+        setPcbData(null);
+        setUserPinnedEvent(false);
+        setReplayIndex(null);
+        setActiveZoneFilter(null);
+        setActiveStageFilter(null);
+        setActiveNodeFilter(null);
+
+        const res = await apiFetch("/api/session/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const newSid = res.session.id;
+        activeSessionRef.current = newSid;
+        setActiveSessionId(newSid);
+        setSessionRunning(true);
+        showToast(`Session ${newSid} started (${speed}x)`);
+
+        // Race-free hydration: pull any events emitted before HTTP response completed.
+        try {
+          const snap = await apiFetch(`/api/sessions/${encodeURIComponent(newSid)}/events`);
+          const snapEvents = snap.events || [];
+          if (snapEvents.length) {
+            setEvents((prev) => {
+              const merged = new Map();
+              for (const e of snapEvents) merged.set(e.id, e);
+              for (const e of prev) merged.set(e.id, e);
+              return Array.from(merged.values()).sort((a, b) => Number(a.id) - Number(b.id));
+            });
+            const best = selectBestEvent(snapEvents);
+            if (best && !userPinnedRef.current) {
+              setSelectedEventId(best.id);
+              setSelectedPid(best.pid);
+              fetchProcessInternals(best.pid, newSid);
+            }
+          }
+          setSessionRunning(snap.session?.status === "running");
+        } catch {
+          // fallback cleanly to live socket / polling
+        }
+
+        await refreshSessions();
+        if (!socketRef.current || !socketRef.current.connected) {
+          startPollingFallback(newSid);
+        }
+      } catch (err) {
+        showToast(`Launch error: ${err.message}`);
+      }
+    },
+    [autoFreeze, fetchProcessInternals, profile, refreshSessions, showToast, speed, startPollingFallback, stopReplay, targetInput, targetMode]
+  );
+
+  const controlProcess = useCallback(
+    async (action, pidOverride = null, allowRemaining = false) => {
+      const pid = pidOverride ?? selectedPidRef.current;
+      if (pid === null) return;
+      try {
+        const res = await apiFetch(`/api/process/${pid}/${action}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: activeSessionRef.current, allow_remaining: allowRemaining }),
+        });
+        setProcessStates((prev) => ({ ...prev, [pid]: res.state || action }));
+        fetchProcessInternals(pid);
+        if (activeTabRef.current === "kernel") refreshKernelStatus();
+        showToast(`PID ${pid}: ${action.toUpperCase()} (${res.signal || res.state})`);
+      } catch (err) {
+        showToast(`Control failed: ${err.message}`);
+      }
+    },
+    [fetchProcessInternals, refreshKernelStatus, showToast]
+  );
+
+  const handleFreezeDecision = useCallback(
+    async (action) => {
+      if (!activeFreeze) return;
+      const current = activeFreeze;
+      await controlProcess(action, current.pid, action === "resume");
+      setFreezeQueue((q) => {
+        if (!q.length) {
+          setActiveFreeze(null);
+          return q;
+        }
+        const [next, ...rest] = q;
+        setActiveFreeze(next);
+        return rest;
+      });
+    },
+    [activeFreeze, controlProcess]
+  );
+
+  const updateAutoFreeze = useCallback(
+    async (enabled) => {
+      setAutoFreeze(enabled);
+      if (activeSessionRef.current) {
+        try {
+          await apiFetch(`/api/session/${encodeURIComponent(activeSessionRef.current)}/auto-freeze`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled }),
+          });
+        } catch {
+          // ignore
+        }
+      }
+      showToast(`Auto-Freeze Defense ${enabled ? "enabled" : "disabled"}.`);
+    },
+    [showToast]
+  );
+
+  const setPlaybackSpeed = useCallback(
+    async (newSpeed) => {
+      const s = Number(newSpeed) || 1;
+      setSpeedState(s);
+      if (activeSessionRef.current && sessionRunning) {
+        try {
+          await apiFetch(`/api/session/${encodeURIComponent(activeSessionRef.current)}/speed`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ speed: s }),
+          });
+        } catch {
+          // ignore
+        }
+      }
+      if (replayTimerRef.current) {
+        stopReplay();
+        replayTimerRef.current = setInterval(() => {
+          setReplayIndex((idx) => {
+            const cur = idx === null ? 0 : idx;
+            if (cur >= events.length) {
+              stopReplay();
+              return null;
+            }
+            return cur + 1;
+          });
+        }, Math.round(320 / s));
+        setIsReplaying(true);
+      }
+      showToast(`Playback speed set to ${s}x`);
+    },
+    [events.length, sessionRunning, showToast, stopReplay]
+  );
+
+  const toggleReplay = useCallback(() => {
+    if (replayTimerRef.current) {
+      stopReplay();
+      return;
+    }
+    if (!events.length) return;
+    setIsReplaying(true);
+    setReplayIndex((cur) => (cur === null || cur >= events.length ? 0 : cur));
+    replayTimerRef.current = setInterval(() => {
+      setReplayIndex((cur) => {
+        const next = (cur === null ? 0 : cur) + 1;
+        if (next >= events.length) {
+          stopReplay();
+          return null;
+        }
+        const activeEvt = events[Math.max(0, next - 1)];
+        if (activeEvt) {
+          setSelectedEventId(activeEvt.id);
+          setSelectedPid(activeEvt.pid);
+          setUserPinnedEvent(true);
+        }
+        return next;
+      });
+    }, Math.round(320 / speedRef.current));
+  }, [events, stopReplay]);
+
+  const scrubToIndex = useCallback(
+    (rawIdx) => {
+      stopReplay();
+      const v = Number(rawIdx);
+      const nextReplay = v >= events.length ? null : Math.max(0, v);
+      setReplayIndex(nextReplay);
+      const activeIdx = nextReplay === null ? events.length - 1 : nextReplay - 1;
+      const activeEvt = activeIdx >= 0 ? events[activeIdx] : null;
+      if (activeEvt) {
+        setSelectedEventId(activeEvt.id);
+        setSelectedPid(activeEvt.pid);
+        setUserPinnedEvent(true);
+        fetchProcessInternals(activeEvt.pid);
+      } else {
+        setSelectedEventId(null);
+        setUserPinnedEvent(false);
+      }
+    },
+    [events, fetchProcessInternals, stopReplay]
+  );
+
+  const returnToLive = useCallback(() => {
+    stopReplay();
+    setReplayIndex(null);
+    setUserPinnedEvent(false);
+    const best = selectBestEvent(events);
+    if (best) {
+      setSelectedEventId(best.id);
+      setSelectedPid(best.pid);
+      fetchProcessInternals(best.pid);
+    }
+  }, [events, fetchProcessInternals, stopReplay]);
+
+  const toggleRule = useCallback(
+    async (ruleId, enabled) => {
+      await apiFetch("/api/rules/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rule_id: ruleId, enabled }),
+      });
+      showToast(`Rule ${enabled ? "enabled" : "disabled"} live.`);
+      await refreshRules();
+    },
+    [refreshRules, showToast]
+  );
+
+  const addCustomRule = useCallback(
+    async (rulePayload) => {
+      const res = await apiFetch("/api/rules/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rulePayload),
+      });
+      showToast(`Added custom rule: ${res.rule.name}`);
+      await refreshRules();
+    },
+    [refreshRules, showToast]
+  );
+
+  const switchTab = useCallback(
+    (tabName) => {
+      setActiveTab(tabName);
+      if (tabName === "rules") refreshRules();
+      if (tabName === "kernel") refreshKernelStatus();
+      if (tabName === "analytics" && analyticsSubtab === "diff") runQuickDiff();
+    },
+    [analyticsSubtab, refreshKernelStatus, refreshRules, runQuickDiff]
+  );
+
+  const displayedEvents = useMemo(
+    () => (replayIndex === null ? events : events.slice(0, replayIndex)),
+    [events, replayIndex]
+  );
+
+  const summary = useMemo(() => computeSummary(displayedEvents), [displayedEvents]);
+  const killChain = useMemo(() => computeKillChain(displayedEvents), [displayedEvents]);
+
+  const filteredEvents = useMemo(
+    () =>
+      displayedEvents.filter((evt) =>
+        matchesEventFilters(
+          evt,
+          { activeFilter, activeZoneFilter, activeStageFilter, activeNodeFilter, searchQuery },
+          displayedEvents
+        )
+      ),
+    [displayedEvents, activeFilter, activeZoneFilter, activeStageFilter, activeNodeFilter, searchQuery]
+  );
+
+  const selectedEvent = useMemo(
+    () => displayedEvents.find((e) => e.id === selectedEventId) || null,
+    [displayedEvents, selectedEventId]
+  );
+
+  const clearExtraFilters = useCallback(() => {
+    setActiveStageFilter(null);
+    setActiveZoneFilter(null);
+    setActiveNodeFilter(null);
+    setUserPinnedEvent(false);
+  }, []);
+
+  const selectEventRow = useCallback(
+    (evt) => {
+      setSelectedEventId(evt.id);
+      setSelectedPid(evt.pid);
+      setUserPinnedEvent(true);
+      fetchProcessInternals(evt.pid);
+    },
+    [fetchProcessInternals]
+  );
+
+  return {
+    theme, setTheme,
+    activeTab, switchTab,
+    analyticsSubtab, setAnalyticsSubtab,
+    mode, connected,
+    targetMode, setTargetMode,
+    targetInput, setTargetInput,
+    profile, setProfile,
+    scenario, setScenario,
+    autoFreeze, updateAutoFreeze,
+    speed, setPlaybackSpeed,
+    activeSessionId, sessionRunning, sessionsList, loadSession, startSession,
+    events, displayedEvents, filteredEvents,
+    summary, killChain,
+    processStates, pcbData, fetchProcessInternals, controlProcess,
+    selectedPid, setSelectedPid,
+    selectedEventId, selectedEvent, selectEventRow,
+    userPinnedEvent, setUserPinnedEvent,
+    activeFilter, setActiveFilter,
+    activeStageFilter, setActiveStageFilter,
+    activeZoneFilter, setActiveZoneFilter,
+    activeNodeFilter, setActiveNodeFilter,
+    searchQuery, setSearchQuery,
+    clearExtraFilters,
+    replayIndex, isReplaying, toggleReplay, scrubToIndex, returnToLive,
+    criticalFlash,
+    rules, ruleProfileFilter, setRuleProfileFilter, toggleRule, addCustomRule,
+    kernelStatus, refreshKernelStatus,
+    diffData, runQuickDiff, runCustomDiff,
+    activeFreeze, handleFreezeDecision,
+    toast, showToast,
+  };
+}

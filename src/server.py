@@ -25,6 +25,7 @@ from src.db import (
 from src.rules import RuleStore
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
 
 KERNEL_HOOK_SPECS = [
     ("openat", "tracepoint:syscalls:sys_enter_openat", "tracepoint", "File open attempts (flags, path)"),
@@ -47,7 +48,8 @@ def create_app(
     step_delay: float = 0.45,
 ) -> tuple[Flask, SocketIO]:
     """Create and configure the X-Ray Vision v2.0 Flask app and Socket.IO server."""
-    app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="")
+    static_dir = FRONTEND_DIST_DIR if (FRONTEND_DIST_DIR / "index.html").is_file() else FRONTEND_DIR
+    app = Flask(__name__, static_folder=None)
     app.config["SECRET_KEY"] = "xray-vision-local-telemetry"
 
     socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
@@ -174,14 +176,25 @@ def create_app(
             {"session_id": session_id, "status": status, "summary": summary},
         )
 
-    # ── Static Frontend ─────────────────────────────────────────────────────
+    # ── Static Frontend (Compiled React SPA) ────────────────────────────────
     @app.get("/")
     def index() -> Response:
-        return send_from_directory(str(FRONTEND_DIR), "index.html")
+        return send_from_directory(str(static_dir), "index.html")
+
+    @app.get("/<path:asset_path>")
+    def spa_assets(asset_path: str) -> Any:
+        if asset_path.startswith("api/") or asset_path.startswith("socket.io"):
+            return jsonify({"error": "Not found"}), 404
+        candidate = static_dir / asset_path
+        if candidate.is_file():
+            return send_from_directory(str(static_dir), asset_path)
+        return send_from_directory(str(static_dir), "index.html")
 
     # ── REST API: Core & Scenarios ──────────────────────────────────────────
     @app.get("/api/health")
     def api_health() -> Response:
+        with state_lock:
+            active_sessions = len(collectors)
         return jsonify(
             {
                 "status": "ok",
@@ -189,7 +202,7 @@ def create_app(
                 "mode": active_mode,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
-                "active_sessions": len(collectors),
+                "active_sessions": active_sessions,
             }
         )
 
@@ -384,9 +397,9 @@ def create_app(
         )
         with state_lock:
             collectors[session_id] = collector
+        socketio.emit("session_started", {"session": session, "scenario": scenario, "speed": speed_val})
         collector.start()
 
-        socketio.emit("session_started", {"session": session, "scenario": scenario, "speed": speed_val})
         return jsonify({"session": session, "mode": active_mode, "scenario": scenario, "speed": speed_val}), 201
 
     @app.post("/api/session/<session_id>/speed")
@@ -414,7 +427,8 @@ def create_app(
         if session_id:
             events = db.get_events(session_id)
         else:
-            last_sid = kernel_state.get("last_session_id")
+            with state_lock:
+                last_sid = kernel_state.get("last_session_id")
             if last_sid:
                 events = db.get_events(str(last_sid))
         data = controller.inspect_process_internals(pid, events=events, mode=active_mode)
@@ -557,7 +571,7 @@ def create_app(
         emit(
             "server_status",
             {
-                "version": "2.0",
+                "version": "3.0",
                 "mode": active_mode,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
@@ -567,8 +581,15 @@ def create_app(
         )
 
     @socketio.on("freeze_decision")
-    def handle_freeze_decision(data: dict[str, Any]) -> None:
-        pid = int(data.get("pid", 0))
+    def handle_freeze_decision(data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        try:
+            pid = int(data.get("pid", 0))
+        except (TypeError, ValueError):
+            return
+        if pid <= 0:
+            return
         action = str(data.get("action", "resume")).lower()
         session_id = data.get("session_id")
         allow_remaining = bool(data.get("allow_remaining", True))

@@ -9,33 +9,40 @@ from src.server import create_app
 
 
 def test_health_profiles_and_index(tmp_path: Path) -> None:
+    import re
+
     app, _ = create_app(db_path=tmp_path / "srv.db", mock_mode=True, step_delay=0.01)
     client = app.test_client()
 
     idx = client.get("/")
     assert idx.status_code == 200
-    assert b"AEGIS" in idx.data
-    assert b"Autonomous eBPF Guard &amp; Inspection System" in idx.data
-    assert b"command-shell" in idx.data
-    assert b"killChainStepper" in idx.data
-    assert b"blastRadiusMap" in idx.data
-    assert b"rawKernelDrawer" in idx.data
-    assert b"densitySparkline" in idx.data
+    html_text = idx.data.decode("utf-8")
+    assert "AEGIS" in html_text
+    assert "Autonomous eBPF Guard &amp; Inspection System" in html_text
+    assert 'id="root"' in html_text
 
-    css = client.get("/styles.css")
+    css_matches = re.findall(r'href="(/assets/[^"]+\.css)"', html_text)
+    js_matches = re.findall(r'src="(/assets/[^"]+\.js)"', html_text)
+    assert css_matches, "Expected compiled Vite CSS bundle link in index.html"
+    assert js_matches, "Expected compiled Vite JS bundle script in index.html"
+
+    css = client.get(css_matches[0])
     assert css.status_code == 200
-    assert b"#09090B" in css.data
-    assert b"#111114" in css.data
-    assert b"#F59E0B" in css.data
-    assert b"tabular-nums" in css.data
-    assert b"backdrop-filter" in css.data
+    css_low = css.data.decode("utf-8").lower()
+    assert "#09090b" in css_low
+    assert "#f59e0b" in css_low
+    assert "tabular-nums" in css_low
+    assert "backdrop-filter" in css_low
+    assert "border-beam" in css_low
 
-    js = client.get("/app.js")
+    js = client.get(js_matches[0])
     assert js.status_code == 200
     assert b"FREEZE_PROMPT" in js.data
     assert b"telemetry_event" in js.data
-    assert b"window.io" in js.data
     assert b"DIR BURST" in js.data
+    assert b"killChainStepper" in js.data
+
+    assert client.get("/api/does-not-exist").status_code == 404
 
     health = client.get("/api/health").get_json()
     assert health["status"] == "ok"
@@ -335,4 +342,25 @@ def test_session_diff_endpoint_and_playback_speed(tmp_path: Path) -> None:
     custom_diff = client.get(f"/api/sessions/diff?baseline={sid}&target=infected-preset").get_json()
     assert custom_diff["deltas"]["hidden_child_processes"] == 2
     assert client.get("/api/sessions/diff?baseline=missing&target=infected-preset").status_code == 404
+
+
+def test_socketio_version_and_malformed_freeze_decision(tmp_path: Path) -> None:
+    app, socketio = create_app(db_path=tmp_path / "sio_hardening.db", mock_mode=True, step_delay=0.01)
+    client = app.test_client()
+    health_version = client.get("/api/health").get_json()["version"]
+
+    sio_client = socketio.test_client(app)
+    assert sio_client.is_connected()
+    received = sio_client.get_received()
+    status_msgs = [m for m in received if m["name"] == "server_status"]
+    assert status_msgs
+    assert status_msgs[0]["args"][0]["version"] == health_version == "3.0"
+
+    # Malformed freeze_decision payloads must be ignored safely without raising.
+    sio_client.emit("freeze_decision", {"pid": "not-a-number", "action": "kill"})
+    sio_client.emit("freeze_decision", {"pid": -5, "action": "kill"})
+    sio_client.emit("freeze_decision", "invalid-non-dict")
+    assert sio_client.is_connected()
+    sio_client.disconnect()
+
 
