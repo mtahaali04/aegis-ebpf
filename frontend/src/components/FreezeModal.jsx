@@ -119,8 +119,8 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
                   <span
                     className="mono inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold"
                     style={{
-                      background: "var(--sem-amber-soft)",
-                      border: "1px solid rgba(245,158,11,0.36)",
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent-border)",
                       color: "var(--accent)",
                     }}
                   >
@@ -132,7 +132,7 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
                 <dt className="text-[9px] font-bold uppercase tracking-[0.08em] mb-0.5" style={{ color: "var(--text-dim)" }}>
                   Target / Raw Call
                 </dt>
-                <dd className="mono m-0 text-[12px] break-all" style={{ color: "var(--text-primary)" }}>
+                <dd className="mono m-0 text-[12px] break-words overflow-x-auto" style={{ color: "var(--text-primary)" }}>
                   {activeFreeze.raw_call || activeFreeze.target || "—"}
                 </dd>
               </div>
@@ -146,11 +146,11 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
               </div>
             </dl>
 
-            <div className="flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1 border-t" style={{ borderColor: "var(--hairline)" }}>
               <button
                 type="button"
                 onClick={() => onAnalyzeThreat?.({ pid: activeFreeze.pid, event: activeFreeze })}
-                className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded text-[12px] font-semibold cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 h-[38px] px-3.5 rounded text-[12px] font-semibold cursor-pointer transition-colors"
                 style={{
                   background: "var(--bg-control)",
                   border: "1px solid var(--hairline-strong)",
@@ -165,7 +165,7 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
                   ref={killBtnRef}
                   type="button"
                   onClick={() => onDecision("kill")}
-                  className="h-[34px] px-3.5 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
+                  className="h-[38px] px-4 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
                   style={{
                     background: "#EF4444",
                     boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
@@ -177,7 +177,7 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
                   ref={resumeBtnRef}
                   type="button"
                   onClick={() => onDecision("resume")}
-                  className="btn-amber h-[34px] px-3.5 rounded text-[12px] cursor-pointer"
+                  className="btn-amber h-[38px] px-4 rounded text-[12px] cursor-pointer"
                 >
                   Resume &amp; Allow (SIGCONT)
                 </button>

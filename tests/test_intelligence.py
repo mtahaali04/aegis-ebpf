@@ -228,3 +228,64 @@ def test_discord_webhook_deep_links_and_env_template() -> None:
     no_sid = disp.build_payload({"severity": "CRITICAL", "pid": 41020}, provider="discord", is_test=True)
     assert no_sid["embeds"][0]["url"] == "http://10.0.0.5:5050"
     assert "http://10.0.0.5:5050" in next(f for f in no_sid["embeds"][0]["fields"] if f["name"] == "Quick Actions")["value"]
+
+
+def test_gemini_model_default_override_and_fallback(monkeypatch) -> None:
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+    from src.triage import DEFAULT_GEMINI_MODEL, FALLBACK_GEMINI_MODEL, TriageAnalyzer
+
+    assert DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+    assert FALLBACK_GEMINI_MODEL == "gemini-flash-latest"
+
+    calls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, body: str) -> None:
+            self._buf = io.BytesIO(body.encode("utf-8"))
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    def _fake_urlopen(req, timeout=12.0):
+        calls.append(req.full_url)
+        if "custom-flash-model" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", hdrs=None, fp=None)
+        payload = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": json.dumps({
+                            "summary": "AI detected credential theft.",
+                            "attack_narrative": ["Opened .env", "Sent outbound TCP"],
+                            "risk_score": 95,
+                            "risk_justification": "Sensitive file read + egress.",
+                            "recommended_rule_yaml": "custom_rules:\n- name: Block Env\n  pattern: .env\n  syscall: openat\n  severity: CRITICAL\n",
+                        })
+                    }]
+                }
+            }]
+        }
+        return _FakeResp(json.dumps(payload))
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-only")
+    monkeypatch.setenv("GEMINI_MODEL", "custom-flash-model")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    analyzer = TriageAnalyzer(load_env=False)
+    res = analyzer.analyze(event={"pid": 123, "comm": "python3", "syscall": "openat", "target": "/app/.env"})
+    assert res["mode"] == "ai"
+    assert res["provider"] == "gemini"
+    assert res["model"] == "gemini-flash-latest"
+    assert len(calls) == 2
+    assert "custom-flash-model" in calls[0]
+    assert "gemini-flash-latest" in calls[1]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from pathlib import PurePosixPath
 from typing import Any
@@ -12,6 +13,10 @@ from typing import Any
 import yaml
 
 from src.alerts import load_dotenv_file
+
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+FALLBACK_GEMINI_MODEL = "gemini-flash-latest"
+FALLBACK_GEMINI_MODELS = (FALLBACK_GEMINI_MODEL, "gemini-flash-lite-latest")
 
 
 class TriageAnalyzer:
@@ -43,9 +48,9 @@ class TriageAnalyzer:
         fallback_reason = "No GEMINI_API_KEY or OPENAI_API_KEY configured."
         if gemini_key:
             try:
-                ai_res = self._call_gemini(gemini_key, context)
+                ai_res, used_model = self._call_gemini(gemini_key, context)
                 if ai_res:
-                    return {**ai_res, "ok": True, "mode": "ai", "provider": "gemini"}
+                    return {**ai_res, "ok": True, "mode": "ai", "provider": "gemini", "model": used_model}
             except Exception as exc:
                 fallback_reason = f"Gemini API unavailable ({exc}); used offline heuristic analyzer."
         elif openai_key:
@@ -99,25 +104,50 @@ class TriageAnalyzer:
             "recommended_rule_yaml": str(parsed.get("recommended_rule_yaml") or "").strip(),
         }
 
-    def _call_gemini(self, api_key: str, context: dict[str, Any]) -> dict[str, Any] | None:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-2.0-flash:generateContent?key={api_key}"
-        )
+    def _call_gemini(self, api_key: str, context: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        preferred = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+        candidates = [preferred]
+        for fb in FALLBACK_GEMINI_MODELS:
+            if fb not in candidates:
+                candidates.append(fb)
+
         body = {
             "contents": [{"parts": [{"text": self._build_prompt(context)}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return self._extract_json(text)
+        encoded = json.dumps(body).encode("utf-8")
+        last_exc: Exception | None = None
+
+        for model_name in candidates:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={api_key}"
+            )
+            req = urllib.request.Request(
+                url,
+                data=encoded,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                return self._extract_json(text), model_name
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in (400, 404, 429, 500, 502, 503, 504) and model_name != candidates[-1]:
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if model_name != candidates[-1]:
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc
+        return None, candidates[-1]
 
     def _call_openai(self, api_key: str, context: dict[str, Any]) -> dict[str, Any] | None:
         url = "https://api.openai.com/v1/chat/completions"

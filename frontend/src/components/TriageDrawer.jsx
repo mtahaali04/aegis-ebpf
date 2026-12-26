@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Loader2, ShieldAlert, Sparkles, X } from "lucide-react";
 
@@ -6,10 +6,14 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
   const { open, loading, data, error } = triageState || {};
   const [applying, setApplying] = useState(false);
   const [appliedMsg, setAppliedMsg] = useState("");
+  const bodyRef = useRef(null);
 
   useEffect(() => {
     setAppliedMsg("");
     setApplying(false);
+    if (open && bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
   }, [data, open]);
 
   const handleApply = async () => {
@@ -39,7 +43,7 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
             transition={{ duration: 0.16 }}
             onClick={onClose}
             className="fixed inset-0 z-[1090]"
-            style={{ background: "rgba(0,0,0,0.45)", backdropFilter: "blur(4px)" }}
+            style={{ background: "var(--backdrop)", backdropFilter: "blur(5px)", WebkitBackdropFilter: "blur(5px)" }}
           />
           <motion.aside
             role="dialog"
@@ -49,22 +53,22 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 420, damping: 36 }}
-            className="fixed top-0 right-0 bottom-0 w-full max-w-[490px] z-[1100] flex flex-col border-l"
+            className="fixed top-0 right-0 bottom-0 w-full max-w-[500px] z-[1100] flex flex-col border-l"
             style={{
               background: "var(--modal-bg)",
               borderColor: "var(--hairline-strong)",
-              boxShadow: "-24px 0 64px rgba(0,0,0,0.55)",
+              boxShadow: "-24px 0 64px rgba(15, 23, 42, 0.25)",
             }}
           >
             {/* Header */}
             <div
-              className="flex items-center justify-between gap-3 px-5 py-4 border-b"
+              className="flex-none flex items-center justify-between gap-3 px-5 py-3.5 border-b"
               style={{ background: "var(--bg-header)", borderColor: "var(--hairline-strong)" }}
             >
               <div className="flex items-center gap-2.5">
                 <span
                   className="w-8 h-8 rounded-md grid place-items-center"
-                  style={{ background: "var(--sem-amber-soft)", border: "1px solid rgba(245,158,11,0.35)", color: "var(--accent)" }}
+                  style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", color: "var(--accent)" }}
                 >
                   <Sparkles className="w-4 h-4" />
                 </span>
@@ -81,19 +85,89 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                 type="button"
                 onClick={onClose}
                 aria-label="Close triage drawer"
-                className="w-8 h-8 rounded-md grid place-items-center cursor-pointer"
+                className="w-8 h-8 rounded-md grid place-items-center cursor-pointer transition-colors"
                 style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
+            {/* Fitts's Law: Sticky Top Action Bar (Zero Scroll Jump on Apply) */}
+            {!loading && !error && data?.recommended_rule_yaml && (
+              <div
+                className="flex-none sticky top-0 z-10 px-5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap border-b"
+                style={{ background: "var(--bg-panel)", borderColor: "var(--hairline)" }}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {appliedMsg ? (
+                    <span
+                      className="mono px-2.5 py-1 rounded text-[10.5px] font-semibold inline-flex items-center gap-1.5"
+                      style={{
+                        background: appliedMsg.startsWith("Error") ? "var(--sem-crimson-soft)" : "var(--sem-emerald-soft)",
+                        border: `1px solid ${appliedMsg.startsWith("Error") ? "rgba(239,68,68,0.45)" : "rgba(16,185,129,0.45)"}`,
+                        color: appliedMsg.startsWith("Error") ? "var(--crit-text)" : "var(--emerald-text)",
+                      }}
+                    >
+                      {!appliedMsg.startsWith("Error") && <Check className="w-3.5 h-3.5" />}
+                      {appliedMsg}
+                    </span>
+                  ) : (
+                    <span className="mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      Ready to hot-reload rule live
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-[32px] px-3 rounded text-[11.5px] font-semibold cursor-pointer"
+                    style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applying}
+                    onClick={handleApply}
+                    className="btn-amber h-[32px] px-3.5 rounded text-[11.5px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    One-Click Apply Rule
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Scrollable Body */}
+            <div ref={bodyRef} className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
               {loading && (
-                <div className="h-[260px] flex flex-col items-center justify-center gap-2.5" style={{ color: "var(--text-muted)" }}>
-                  <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
-                  <span className="mono text-[11.5px]">Correlating syscalls, lineage &amp; /proc snapshot…</span>
+                <div className="flex flex-col gap-4" aria-label="Analyzing threat telemetry">
+                  <div className="p-4 rounded-lg flex flex-col gap-2.5" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="skeleton-bar h-5 w-44" />
+                      <div className="skeleton-bar h-5 w-20" />
+                    </div>
+                    <div className="skeleton-bar h-2 w-full" />
+                    <div className="skeleton-bar h-3 w-4/5" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div className="skeleton-bar h-3 w-32" />
+                    <div className="skeleton-bar h-20 w-full" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div className="skeleton-bar h-3 w-32" />
+                    <div className="skeleton-bar h-11 w-full" />
+                    <div className="skeleton-bar h-11 w-full" />
+                    <div className="skeleton-bar h-11 w-full" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div className="skeleton-bar h-3 w-44" />
+                    <div className="skeleton-bar h-28 w-full" />
+                  </div>
+                  <div className="mono text-[10.5px] text-center" style={{ color: "var(--text-muted)" }}>
+                    Correlating syscalls, lineage &amp; /proc snapshot…
+                  </div>
                 </div>
               )}
 
@@ -118,9 +192,9 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                       <span
                         className="mono px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-[0.08em]"
                         style={{
-                          background: data.mode === "ai" ? "var(--sem-emerald-soft)" : "var(--sem-amber-soft)",
-                          border: `1px solid ${data.mode === "ai" ? "rgba(16,185,129,0.4)" : "rgba(245,158,11,0.4)"}`,
-                          color: data.mode === "ai" ? "var(--sem-emerald)" : "var(--accent)",
+                          background: data.mode === "ai" ? "var(--sem-emerald-soft)" : "var(--accent-soft)",
+                          border: `1px solid ${data.mode === "ai" ? "rgba(16,185,129,0.4)" : "var(--accent-border)"}`,
+                          color: data.mode === "ai" ? "var(--emerald-text)" : "var(--accent)",
                         }}
                       >
                         {data.mode === "ai" ? `AI TRIAGE (${data.provider})` : "HEURISTIC ANALYZER (OFFLINE)"}
@@ -129,7 +203,7 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                         Risk {score}/100
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--bg-panel)" }}>
+                    <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--bg-control)" }}>
                       <div className="h-full transition-all duration-300" style={{ width: `${Math.min(100, score)}%`, background: scoreColor }} />
                     </div>
                     <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
@@ -169,7 +243,7 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                         >
                           <span
                             className="mono w-5 h-5 rounded shrink-0 grid place-items-center text-[10px] font-bold"
-                            style={{ background: "var(--sem-amber-soft)", color: "var(--accent)" }}
+                            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                           >
                             {i + 1}
                           </span>
@@ -185,55 +259,15 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                       Recommended AEGIS Rule (YAML)
                     </h3>
                     <pre
-                      className="mono m-0 p-3 rounded-lg text-[11px] leading-relaxed overflow-x-auto"
-                      style={{ background: "#060608", border: "1px solid var(--hairline-strong)", color: "#E4E4E7" }}
+                      className="mono m-0 p-3.5 rounded-lg text-[11px] leading-relaxed overflow-x-auto"
+                      style={{ background: "var(--code-bg)", border: "1px solid var(--hairline-strong)", color: "var(--code-fg)" }}
                     >
                       {data.recommended_rule_yaml}
                     </pre>
                   </div>
-
-                  {appliedMsg && (
-                    <div
-                      className="mono px-3 py-2 rounded-md text-[11px] font-semibold flex items-center gap-2"
-                      style={{
-                        background: appliedMsg.startsWith("Error") ? "var(--sem-crimson-soft)" : "var(--sem-emerald-soft)",
-                        border: `1px solid ${appliedMsg.startsWith("Error") ? "rgba(239,68,68,0.45)" : "rgba(16,185,129,0.45)"}`,
-                        color: appliedMsg.startsWith("Error") ? "var(--crit-text)" : "var(--sem-emerald)",
-                      }}
-                    >
-                      {!appliedMsg.startsWith("Error") && <Check className="w-3.5 h-3.5" />}
-                      {appliedMsg}
-                    </div>
-                  )}
                 </>
               )}
             </div>
-
-            {/* Footer */}
-            {!loading && !error && data?.recommended_rule_yaml && (
-              <div
-                className="flex items-center justify-end gap-2 px-5 py-3.5 border-t"
-                style={{ background: "var(--bg-header)", borderColor: "var(--hairline-strong)" }}
-              >
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="h-[34px] px-3.5 rounded text-[12px] font-semibold cursor-pointer"
-                  style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  disabled={applying}
-                  onClick={handleApply}
-                  className="btn-amber h-[34px] px-4 rounded text-[12px] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-                >
-                  {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  One-Click Apply Rule
-                </button>
-              </div>
-            )}
           </motion.aside>
         </>
       )}

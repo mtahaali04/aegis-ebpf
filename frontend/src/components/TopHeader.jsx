@@ -33,7 +33,7 @@ export default function TopHeader({
 
   return (
     <header
-      className="flex-none h-[52px] min-h-[52px] px-4 flex items-center gap-3 overflow-x-auto border-b z-15"
+      className="flex-none h-[54px] min-h-[54px] px-3.5 flex items-center gap-2.5 overflow-x-auto border-b z-15 backdrop-blur-md"
       style={{
         background: "var(--bg-header)",
         borderColor: "var(--hairline-strong)",
@@ -53,9 +53,9 @@ export default function TopHeader({
         <span
           className="mono text-[9.5px] font-semibold uppercase tracking-[0.08em] px-1.5 py-0.5 rounded"
           style={{
-            background: "var(--sem-amber-soft)",
+            background: "var(--accent-soft)",
             color: "var(--accent)",
-            border: "1px solid rgba(245,158,11,0.28)",
+            border: "1px solid var(--accent-border)",
           }}
         >
           eBPF
@@ -63,7 +63,7 @@ export default function TopHeader({
         <span
           className="mono inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[9.5px] font-semibold tracking-[0.07em] whitespace-nowrap"
           style={{
-            background: "var(--bg-panel)",
+            background: "var(--bg-control)",
             border: "1px solid var(--hairline-strong)",
             color: "var(--text-secondary)",
           }}
@@ -79,8 +79,8 @@ export default function TopHeader({
 
       <div className="w-px h-6 shrink-0" style={{ background: "var(--hairline-strong)" }} aria-hidden="true" />
 
-      {/* Expanded CMD / PID Input Bar */}
-      <div className="flex items-center gap-1.5 flex-1 min-w-[260px] max-w-[480px]">
+      {/* Balanced CMD / PID Input Bar */}
+      <div className="flex items-center gap-1.5 flex-1 min-w-[270px] max-w-[440px]">
         <div
           className="inline-flex items-center p-0.5 rounded h-[29px] shrink-0"
           style={{ background: "var(--bg-input)", border: "1px solid var(--hairline-strong)" }}
@@ -94,11 +94,11 @@ export default function TopHeader({
                 key={m}
                 type="button"
                 onClick={() => setTargetMode(m)}
-                className="mono h-[23px] px-2 rounded text-[10px] font-semibold uppercase cursor-pointer transition-colors"
+                className="mono h-[23px] px-1.5 rounded text-[10px] font-semibold uppercase cursor-pointer transition-colors"
                 style={{
-                  background: active ? "var(--bg-row-hover)" : "transparent",
+                  background: active ? "var(--accent-soft)" : "transparent",
                   color: active ? "var(--accent)" : "var(--text-muted)",
-                  boxShadow: active ? "inset 0 0 0 1px rgba(245,158,11,0.35)" : "none",
+                  boxShadow: active ? "inset 0 0 0 1px var(--accent-border)" : "none",
                 }}
               >
                 {m}
@@ -106,23 +106,27 @@ export default function TopHeader({
             );
           })}
         </div>
+        <label htmlFor="aegis-target-input" className="sr-only">
+          Target command or PID
+        </label>
         <input
+          id="aegis-target-input"
+          name="target"
           type="text"
           value={targetInput}
           onChange={(e) => setTargetInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && onLaunchTarget()}
           placeholder={targetMode === "pid" ? "e.g. 41020" : "python3 demo/fake_calculator.py"}
-          aria-label="Target command or PID"
-          className="cmd-input mono flex-1 min-w-[140px]"
+          className="cmd-input mono flex-1 min-w-[160px]"
         />
         <button
           type="button"
           onClick={onLaunchTarget}
-          className="inline-flex items-center gap-1 h-[29px] px-2.5 rounded text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
+          className="inline-flex items-center gap-1 h-[29px] px-2.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
           style={{
             background: "var(--bg-control)",
             border: "1px solid var(--hairline-strong)",
-            color: "var(--text-secondary)",
+            color: "var(--text-primary)",
           }}
         >
           <ArrowRight className="w-3 h-3" />
@@ -131,19 +135,24 @@ export default function TopHeader({
       </div>
 
       {/* Right Controls */}
-      <div className="flex items-center gap-2.5 ml-auto shrink-0">
+      <div className="flex items-center gap-2 ml-auto shrink-0">
         <div
-          className="inline-flex items-center gap-1.5 h-[29px] pl-2.5 pr-1 rounded shrink-0"
+          className="inline-flex items-center gap-1 h-[29px] pl-2 pr-1 rounded shrink-0"
           style={{ background: "var(--bg-input)", border: "1px solid var(--hairline-strong)" }}
         >
-          <span className="text-[9.5px] font-semibold uppercase tracking-[0.07em]" style={{ color: "var(--text-muted)" }}>
+          <label
+            htmlFor="aegis-policy-select"
+            className="text-[9.5px] font-semibold uppercase tracking-[0.07em] cursor-pointer"
+            style={{ color: "var(--text-muted)" }}
+          >
             Policy
-          </span>
+          </label>
           <select
+            id="aegis-policy-select"
+            name="policy"
             value={profile}
             onChange={(e) => setProfile(e.target.value)}
-            aria-label="Policy profile"
-            className="cmd-select h-[25px] px-1.5 text-[11.5px] font-medium bg-transparent border-0 outline-none cursor-pointer"
+            className="cmd-select h-[25px] px-1 text-[11px] font-medium bg-transparent border-0 outline-none cursor-pointer"
             style={{ color: "var(--text-primary)" }}
           >
             <option value="strict">Strict</option>
@@ -153,23 +162,28 @@ export default function TopHeader({
         </div>
 
         <div
-          className="inline-flex items-center gap-1.5 h-[29px] pl-2.5 pr-1 rounded shrink-0"
+          className="inline-flex items-center gap-1 h-[29px] pl-2 pr-1 rounded shrink-0"
           style={{ background: "var(--bg-input)", border: "1px solid var(--hairline-strong)" }}
         >
-          <span className="text-[9.5px] font-semibold uppercase tracking-[0.07em]" style={{ color: "var(--text-muted)" }}>
+          <label
+            htmlFor="aegis-session-select"
+            className="text-[9.5px] font-semibold uppercase tracking-[0.07em] cursor-pointer"
+            style={{ color: "var(--text-muted)" }}
+          >
             Session
-          </span>
+          </label>
           <select
+            id="aegis-session-select"
+            name="session"
             value={activeSessionId || ""}
             onChange={(e) => e.target.value && onLoadSession(e.target.value)}
-            aria-label="Session replay"
-            className="cmd-select mono h-[25px] px-1.5 min-w-[116px] max-w-[175px] text-[11px] bg-transparent border-0 outline-none cursor-pointer"
+            className="cmd-select mono h-[25px] px-1 w-[132px] text-[10.5px] bg-transparent border-0 outline-none cursor-pointer"
             style={{ color: "var(--text-primary)" }}
           >
             <option value="">{sessionsList.length ? "Select session…" : "None"}</option>
             {sessionsList.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.id} · {s.command.slice(0, 22)} ({s.event_count})
+                {s.id} · {s.event_count} evts ({s.risk_level})
               </option>
             ))}
           </select>
@@ -178,15 +192,19 @@ export default function TopHeader({
         <div className="w-px h-6 shrink-0" style={{ background: "var(--hairline-strong)" }} aria-hidden="true" />
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <label htmlFor="aegis-scenario-select" className="sr-only">
+            Attack simulation scenario
+          </label>
           <select
+            id="aegis-scenario-select"
+            name="scenario"
             value={scenario}
             onChange={(e) => {
               const val = e.target.value;
               setScenario(val);
               setProfile(val === "ransomware_burst" ? "ransomware_watch" : "strict");
             }}
-            aria-label="Select attack simulation scenario"
-            className="cmd-select h-[29px] px-2 rounded text-[11.5px] min-w-[164px] outline-none cursor-pointer"
+            className="cmd-select h-[29px] px-2 rounded text-[11px] w-[156px] outline-none cursor-pointer"
             style={{
               background: "var(--bg-input)",
               border: "1px solid var(--hairline-strong)",
@@ -203,7 +221,7 @@ export default function TopHeader({
           <button
             type="button"
             onClick={() => onRunScenario(scenario)}
-            className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11.5px] cursor-pointer whitespace-nowrap"
+            className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11px] cursor-pointer whitespace-nowrap"
           >
             <Play className="w-3 h-3 fill-current" />
             Run
@@ -213,15 +231,18 @@ export default function TopHeader({
         <div className="w-px h-6 shrink-0" style={{ background: "var(--hairline-strong)" }} aria-hidden="true" />
 
         <label
-          className="inline-flex items-center gap-2 h-[29px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap transition-all"
+          htmlFor="aegis-autofreeze-toggle"
+          className="inline-flex items-center gap-1.5 h-[29px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap transition-all"
           style={{
-            background: autoFreeze ? "rgba(245,158,11,0.12)" : "var(--bg-input)",
-            border: autoFreeze ? "1px solid rgba(245,158,11,0.58)" : "1px solid var(--hairline-strong)",
-            boxShadow: autoFreeze ? "0 0 12px rgba(245,158,11,0.18)" : "none",
+            background: autoFreeze ? "var(--accent-soft)" : "var(--bg-input)",
+            border: autoFreeze ? "1px solid var(--accent-border)" : "1px solid var(--hairline-strong)",
+            boxShadow: autoFreeze ? "0 0 12px var(--accent-ring)" : "none",
           }}
           title="Auto-Freeze Defense: immediately SIGSTOP offending PIDs on CRITICAL alerts"
         >
           <input
+            id="aegis-autofreeze-toggle"
+            name="auto_freeze"
             type="checkbox"
             checked={autoFreeze}
             onChange={(e) => onToggleAutoFreeze(e.target.checked)}
@@ -235,12 +256,12 @@ export default function TopHeader({
               className="absolute top-[2px] left-[2px] w-[11px] h-[11px] rounded-full transition-transform"
               style={{
                 transform: autoFreeze ? "translateX(13px)" : "translateX(0px)",
-                background: autoFreeze ? "#09090B" : "var(--text-muted)",
+                background: autoFreeze ? "var(--accent-ink)" : "var(--text-muted)",
               }}
             />
           </span>
           <span
-            className="mono text-[9.5px] font-bold tracking-[0.08em]"
+            className="mono text-[9.5px] font-bold tracking-[0.07em]"
             style={{ color: autoFreeze ? "var(--accent)" : "var(--text-muted)" }}
           >
             AUTO-FREEZE

@@ -28,9 +28,9 @@ export default function KernelTab({ kernelStatus, onUpdateKernelConfig }) {
           <span
             className="mono px-2.5 py-1 rounded-full text-[10px] font-bold tracking-[0.06em]"
             style={{
-              background: engine === "libbpf-core" ? "var(--sem-emerald-soft)" : engine === "bcc" ? "var(--sem-amber-soft)" : "var(--sem-sky-soft)",
+              background: engine === "libbpf-core" ? "var(--sem-emerald-soft)" : engine === "bcc" ? "var(--sem-amber-soft)" : "var(--accent-soft)",
               border: "1px solid var(--hairline-strong)",
-              color: engine === "libbpf-core" ? "var(--sem-emerald)" : engine === "bcc" ? "var(--accent)" : "var(--sem-sky)",
+              color: engine === "libbpf-core" ? "var(--emerald-text)" : engine === "bcc" ? "var(--warn-text)" : "var(--accent)",
             }}
           >
             ENGINE: {engineLabel}
@@ -62,34 +62,38 @@ export default function KernelTab({ kernelStatus, onUpdateKernelConfig }) {
         </div>
         <div className="flex items-center gap-3 flex-wrap">
           <label
-            className="inline-flex items-center gap-2 h-[28px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap"
+            htmlFor="aegis-kernel-noise-filter"
+            className="inline-flex items-center gap-2 h-[30px] px-3 rounded cursor-pointer select-none whitespace-nowrap transition-all"
             style={{
               background: filteringEnabled ? "var(--sem-emerald-soft)" : "var(--bg-well)",
               border: filteringEnabled ? "1px solid rgba(16,185,129,0.45)" : "1px solid var(--hairline-strong)",
             }}
           >
             <input
+              id="aegis-kernel-noise-filter"
+              name="filtering_enabled"
               type="checkbox"
               checked={filteringEnabled}
               onChange={(e) => onUpdateKernelConfig?.({ filtering_enabled: e.target.checked })}
-              aria-label="In-Kernel Noise Filter"
             />
-            <span className="mono text-[10px] font-bold uppercase tracking-[0.06em]" style={{ color: filteringEnabled ? "var(--sem-emerald)" : "var(--text-muted)" }}>
+            <span className="mono text-[10px] font-bold uppercase tracking-[0.06em]" style={{ color: filteringEnabled ? "var(--emerald-text)" : "var(--text-muted)" }}>
               In-Kernel Noise Filter
             </span>
           </label>
           <label
-            className="inline-flex items-center gap-2 h-[28px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap"
+            htmlFor="aegis-kernel-blocking"
+            className="inline-flex items-center gap-2 h-[30px] px-3 rounded cursor-pointer select-none whitespace-nowrap transition-all"
             style={{
               background: inKernelBlocking ? "var(--sem-crimson-soft)" : "var(--bg-well)",
               border: inKernelBlocking ? "1px solid rgba(239,68,68,0.5)" : "1px solid var(--hairline-strong)",
             }}
           >
             <input
+              id="aegis-kernel-blocking"
+              name="in_kernel_blocking"
               type="checkbox"
               checked={inKernelBlocking}
               onChange={(e) => onUpdateKernelConfig?.({ in_kernel_blocking: e.target.checked })}
-              aria-label="In-Kernel Blocking"
             />
             <span className="mono text-[10px] font-bold uppercase tracking-[0.06em]" style={{ color: inKernelBlocking ? "var(--crit-text)" : "var(--text-muted)" }}>
               In-Kernel Blocking (SIGSTOP/LSM)
@@ -109,7 +113,7 @@ export default function KernelTab({ kernelStatus, onUpdateKernelConfig }) {
 
         <div className="surface-panel p-3.5 flex flex-col gap-1">
           <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Filter Map</div>
-          <div className="display-font tabular-nums text-[24px] font-bold leading-tight text-[#38BDF8]">
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--sky-text)" }}>
             {eventsFiltered}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-Kernel Filtered</div>
@@ -138,7 +142,7 @@ export default function KernelTab({ kernelStatus, onUpdateKernelConfig }) {
 
         <div className="surface-panel p-3.5 flex flex-col gap-1">
           <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Reliability</div>
-          <div className="display-font tabular-nums text-[24px] font-bold leading-tight text-[#10B981]">
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--emerald-text)" }}>
             {rb.dropped_events ?? 0}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Dropped Events</div>

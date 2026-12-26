@@ -232,6 +232,7 @@ export default function App() {
                   userPinnedEvent={t.userPinnedEvent}
                   profile={t.profile}
                   onAnalyzeThreat={t.runThreatTriage}
+                  onControlProcess={t.controlProcess}
                 />
 
                 <LiveTopology

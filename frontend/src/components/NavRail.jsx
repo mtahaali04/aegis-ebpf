@@ -12,7 +12,7 @@ const TABS = [
 export default function NavRail({ activeTab, onSwitchTab, enabledRulesCount, theme, onToggleTheme }) {
   return (
     <nav
-      className="z-20 flex flex-row lg:flex-col items-center justify-between lg:justify-start gap-3 px-2.5 py-2 lg:px-0 lg:py-2.5 border-b lg:border-b-0 lg:border-r select-none"
+      className="z-20 flex flex-row lg:flex-col items-center justify-between lg:justify-start gap-3 px-2.5 py-2 lg:px-0 lg:py-2.5 border-b lg:border-b-0 lg:border-r select-none backdrop-blur-md"
       style={{ background: "var(--bg-rail)", borderColor: "var(--hairline)" }}
       role="tablist"
       aria-label="Workspace views"
@@ -20,7 +20,7 @@ export default function NavRail({ activeTab, onSwitchTab, enabledRulesCount, the
       <div
         className="w-9 h-9 grid place-items-center rounded-lg shrink-0"
         title="AEGIS — Autonomous eBPF Guard & Inspection System"
-        style={{ background: "var(--sem-amber-soft)", border: "1px solid rgba(245,158,11,0.28)" }}
+        style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)" }}
       >
         <Shield className="w-5 h-5 text-[var(--accent)]" strokeWidth={2} />
       </div>
@@ -39,8 +39,8 @@ export default function NavRail({ activeTab, onSwitchTab, enabledRulesCount, the
               className="relative w-auto lg:w-full min-h-[38px] lg:min-h-[44px] px-2.5 lg:px-1 py-1.5 rounded-md flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 cursor-pointer transition-colors"
               style={{
                 color: isActive ? "var(--accent)" : "var(--text-muted)",
-                background: isActive ? "var(--sem-amber-soft)" : "transparent",
-                border: isActive ? "1px solid rgba(245,158,11,0.26)" : "1px solid transparent",
+                background: isActive ? "var(--accent-soft)" : "transparent",
+                border: isActive ? "1px solid var(--accent-border)" : "1px solid transparent",
               }}
             >
               {isActive && (
@@ -50,7 +50,7 @@ export default function NavRail({ activeTab, onSwitchTab, enabledRulesCount, the
                   className="hidden lg:block absolute -left-1.5 top-2 bottom-2 w-[2.5px] rounded-r"
                   style={{
                     background: "var(--accent)",
-                    boxShadow: "0 0 10px rgba(245,158,11,0.65)",
+                    boxShadow: "0 0 10px var(--accent-ring)",
                   }}
                 />
               )}
@@ -77,13 +77,13 @@ export default function NavRail({ activeTab, onSwitchTab, enabledRulesCount, the
         <button
           type="button"
           onClick={onToggleTheme}
-          title="Toggle Dark Obsidian / Light Tactical theme"
+          title={theme === "dark" ? "Switch to Sky/Lilac Light Mode" : "Switch to Carbon-Amber Dark Mode"}
           aria-label="Toggle color theme"
           className="w-9 lg:w-full h-9 rounded-md grid place-items-center cursor-pointer transition-colors hover:opacity-90"
           style={{
-            color: "var(--text-muted)",
-            background: "transparent",
-            border: "1px solid transparent",
+            color: "var(--text-secondary)",
+            background: "var(--bg-control)",
+            border: "1px solid var(--hairline)",
           }}
         >
           {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}

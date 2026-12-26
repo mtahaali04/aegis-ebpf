@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { Activity, Search, Sparkles, X } from "lucide-react";
+import { Activity, Pause, Search, Sparkles, Square, X } from "lucide-react";
 import { BLAST_ZONES, STAGE_NAMES, buildExecutionChain, formatTime } from "../lib/telemetry";
 
 const FILTER_PILLS = [
@@ -11,21 +11,57 @@ const FILTER_PILLS = [
 ];
 
 const MAX_RENDERED_ROWS = 250;
+const EVASION_CALLS = new Set(["memfd_create", "execveat", "io_uring_submit_req"]);
 
 function sevBadgeStyle(sev) {
   const s = String(sev || "INFO").toUpperCase();
   if (s === "CRITICAL") return { bg: "var(--sem-crimson-soft)", color: "var(--crit-text)", bar: "var(--sem-crimson)" };
-  if (s === "WARNING") return { bg: "var(--sem-amber-soft)", color: "var(--sem-amber)", bar: "var(--sem-amber)" };
-  return { bg: "var(--sem-emerald-soft)", color: "var(--sem-emerald)", bar: "rgba(16,185,129,0.38)" };
+  if (s === "WARNING") return { bg: "var(--sem-amber-soft)", color: "var(--warn-text)", bar: "var(--sem-amber)" };
+  return { bg: "var(--sem-emerald-soft)", color: "var(--emerald-text)", bar: "rgba(16,185,129,0.45)" };
 }
 
 function catBadgeStyle(cat) {
   const c = String(cat || "file").toLowerCase();
   if (c === "delete") return { bg: "var(--sem-crimson-soft)", color: "var(--crit-text)" };
-  if (c === "evasion") return { bg: "rgba(245,158,11,0.18)", color: "var(--accent)" };
-  if (c === "process") return { bg: "var(--sem-violet-soft)", color: "var(--sem-violet)" };
-  if (c === "network") return { bg: "var(--sem-amber-soft)", color: "var(--sem-amber)" };
-  return { bg: "var(--sem-sky-soft)", color: "var(--sem-sky)" };
+  if (c === "evasion") return { bg: "var(--sem-amber-soft)", color: "var(--evasion-text)" };
+  if (c === "process") return { bg: "var(--sem-violet-soft)", color: "var(--violet-text)" };
+  if (c === "network") return { bg: "var(--accent-soft)", color: "var(--accent)" };
+  return { bg: "var(--sem-sky-soft)", color: "var(--sky-text)" };
+}
+
+function getRowBadges(evt) {
+  const badges = [];
+  if (evt.blocked_in_kernel) {
+    badges.push({
+      id: "blocked",
+      label: "IN-KERNEL BLOCKED",
+      fullLabel: `IN-KERNEL BLOCKED (${evt.block_method || "SIGSTOP"})`,
+      bg: "var(--sem-crimson-soft)",
+      border: "rgba(239,68,68,0.58)",
+      color: "var(--crit-text)",
+    });
+  }
+  if (evt.evasion || evt.category === "evasion" || EVASION_CALLS.has(String(evt.syscall || "").toLowerCase())) {
+    badges.push({
+      id: "evasion",
+      label: "EVASION",
+      fullLabel: "EVASION",
+      bg: "var(--sem-amber-soft)",
+      border: "rgba(245,158,11,0.55)",
+      color: "var(--evasion-text)",
+    });
+  }
+  if (evt.rule_type === "stateful") {
+    badges.push({
+      id: "stateful",
+      label: "STATEFUL CHAIN",
+      fullLabel: "STATEFUL CHAIN",
+      bg: "var(--sem-crimson-soft)",
+      border: "rgba(239,68,68,0.45)",
+      color: "var(--crit-text)",
+    });
+  }
+  return badges;
 }
 
 function EventStream({
@@ -48,6 +84,7 @@ function EventStream({
   userPinnedEvent,
   profile,
   onAnalyzeThreat,
+  onControlProcess,
 }) {
   const scrollRef = useRef(null);
 
@@ -104,9 +141,11 @@ function EventStream({
     return buildExecutionChain(selectedEvent.pid, displayedEvents);
   }, [displayedEvents, selectedEvent]);
 
+  const selectedBadges = useMemo(() => (selectedEvent ? getRowBadges(selectedEvent) : []), [selectedEvent]);
+
   return (
     <section
-      className="flex flex-col min-w-0 min-h-0 overflow-hidden border-b lg:border-b-0 lg:border-r h-[520px] lg:h-auto"
+      className="flex flex-col min-w-0 min-h-0 overflow-hidden border-b lg:border-b-0 lg:border-r h-[540px] lg:h-auto backdrop-blur-md"
       style={{ background: "var(--bg-panel)", borderColor: "var(--hairline)" }}
     >
       {/* Header + Blast Radius Zone Pills */}
@@ -120,7 +159,7 @@ function EventStream({
           </h2>
           <span
             className="mono px-2 py-0.5 rounded-full text-[10px]"
-            style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+            style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
             {filteredEvents.length} / {displayedEvents.length}
           </span>
@@ -131,8 +170,8 @@ function EventStream({
               title="Click to clear active filter"
               className="mono inline-flex items-center gap-1 h-[20px] px-2 rounded-full text-[9.5px] font-semibold cursor-pointer max-w-[210px] truncate"
               style={{
-                background: "var(--sem-amber-soft)",
-                border: "1px solid var(--accent)",
+                background: "var(--accent-soft)",
+                border: "1px solid var(--accent-border)",
                 color: "var(--accent)",
               }}
             >
@@ -155,24 +194,26 @@ function EventStream({
                 onClick={() => onToggleZone(z.zone)}
                 className="inline-flex items-center gap-1 h-[21px] px-2 rounded-full text-[10px] cursor-pointer whitespace-nowrap transition-all"
                 style={{
-                  background: z.hasCrit
-                    ? "var(--sem-crimson-soft)"
-                    : z.hasWarn || isSel
-                      ? "var(--sem-amber-soft)"
-                      : "var(--bg-panel)",
+                  background: isSel
+                    ? "var(--accent-soft)"
+                    : z.hasCrit
+                      ? "var(--sem-crimson-soft)"
+                      : z.hasWarn
+                        ? "var(--sem-amber-soft)"
+                        : "var(--bg-control)",
                   border: isSel
                     ? "1px solid var(--accent)"
                     : z.hasCrit
-                      ? "1px solid rgba(239,68,68,0.5)"
+                      ? "1px solid rgba(239,68,68,0.48)"
                       : z.hasWarn
-                        ? "1px solid rgba(245,158,11,0.45)"
+                        ? "1px solid rgba(245,158,11,0.42)"
                         : "1px solid var(--hairline)",
                   color: isSel
                     ? "var(--accent)"
                     : z.hasCrit
                       ? "var(--crit-text)"
                       : z.hasWarn
-                        ? "var(--sem-amber)"
+                        ? "var(--warn-text)"
                         : "var(--text-muted)",
                   boxShadow: isSel ? "0 0 0 2px var(--accent-ring)" : "none",
                 }}
@@ -198,10 +239,10 @@ function EventStream({
                 key={p.id}
                 type="button"
                 onClick={() => setActiveFilter(p.id)}
-                className="h-[23px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors"
+                className="h-[24px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors"
                 style={{
-                  background: active ? "var(--sem-amber-soft)" : "transparent",
-                  border: active ? "1px solid rgba(245,158,11,0.38)" : "1px solid transparent",
+                  background: active ? "var(--accent-soft)" : "transparent",
+                  border: active ? "1px solid var(--accent-border)" : "1px solid transparent",
                   color: active ? "var(--accent)" : "var(--text-muted)",
                   fontWeight: active ? 600 : 500,
                 }}
@@ -212,14 +253,18 @@ function EventStream({
           })}
         </div>
 
-        <div className="relative flex items-center flex-[1_1_150px] max-w-[240px]">
+        <div className="relative flex items-center flex-[1_1_150px] max-w-[230px]">
           <Search className="w-3 h-3 absolute left-2 pointer-events-none" style={{ color: "var(--text-dim)" }} />
+          <label htmlFor="aegis-event-search" className="sr-only">
+            Search events
+          </label>
           <input
+            id="aegis-event-search"
+            name="event_search"
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter path, PID, MITRE…"
-            aria-label="Search events"
             className="cmd-input mono w-full !h-[25px] !pl-6 !pr-2 !text-[11px]"
           />
         </div>
@@ -227,7 +272,7 @@ function EventStream({
 
       {/* Sticky Column Headers */}
       <div
-        className="mono flex-none grid grid-cols-[78px_68px_60px_106px_106px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] border-b"
+        className="mono flex-none grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] border-b"
         style={{ background: "var(--bg-well)", borderColor: "var(--hairline)", color: "var(--text-dim)" }}
       >
         <span>Time</span>
@@ -235,10 +280,10 @@ function EventStream({
         <span>Type</span>
         <span>PID / Comm</span>
         <span>Syscall</span>
-        <span>Target</span>
+        <span>Target &amp; Status</span>
       </div>
 
-      {/* Scrollable High-Density Event Feed (capped at latest 250 rendered rows) */}
+      {/* Scrollable High-Density Event Feed (Hick's Law: 1 primary badge + "+N" pill) */}
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {!displayedEvents.length ? (
           <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center p-6 gap-2">
@@ -279,6 +324,9 @@ function EventStream({
               const cat = catBadgeStyle(evt.category);
               const isSelected = evt.id === selectedEventId;
               const isCrit = evt.severity === "CRITICAL";
+              const badges = getRowBadges(evt);
+              const primaryBadge = badges[0] || null;
+              const extraBadges = badges.slice(1);
               return (
                 <div
                   key={evt.id}
@@ -292,25 +340,25 @@ function EventStream({
                       onSelectEventRow(evt);
                     }
                   }}
-                  className="grid grid-cols-[78px_68px_60px_106px_106px_minmax(0,1fr)] gap-2 items-center px-3 py-1.5 text-[11.5px] cursor-pointer border-b transition-colors"
+                  className="grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 items-center px-3 py-1.5 text-[11.5px] cursor-pointer border-b transition-colors"
                   style={{
                     borderBottomColor: "var(--hairline)",
                     borderLeft: `2.5px solid ${isSelected ? "var(--accent)" : sev.bar}`,
                     background: isSelected
                       ? isCrit
-                        ? "rgba(239,68,68,0.16)"
+                        ? "rgba(239,68,68,0.14)"
                         : "var(--bg-row-selected)"
                       : isCrit
                         ? "rgba(239,68,68,0.045)"
                         : "transparent",
                   }}
                 >
-                  <span className="mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>
                     {formatTime(evt.timestamp)}
                   </span>
                   <span>
                     <span
-                      className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-[0.05em]"
+                      className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-[0.04em]"
                       style={{ background: sev.bg, color: sev.color }}
                     >
                       {evt.severity}
@@ -318,56 +366,52 @@ function EventStream({
                   </span>
                   <span>
                     <span
-                      className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-[0.05em]"
+                      className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-[0.04em]"
                       style={{ background: cat.bg, color: cat.color }}
                     >
                       {evt.category}
                     </span>
                   </span>
-                  <span className="mono truncate" title={`PID ${evt.pid} (${evt.comm})`} style={{ color: "var(--text-primary)" }}>
+                  <span className="mono truncate text-[10.5px]" title={`PID ${evt.pid} (${evt.comm})`} style={{ color: "var(--text-primary)" }}>
                     {evt.pid} {evt.comm}
                   </span>
-                  <span className="mono truncate font-medium text-[11px]" style={{ color: "var(--text-primary)" }}>
+                  <span className="mono truncate font-medium text-[10.5px]" title={evt.syscall} style={{ color: "var(--text-primary)" }}>
                     {evt.syscall}
                   </span>
-                  <span className="mono truncate text-[11px]" title={evt.target || ""} style={{ color: "var(--text-secondary)" }}>
-                    {evt.blocked_in_kernel && (
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="mono truncate text-[11px] flex-1 min-w-0"
+                      title={evt.target || ""}
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {evt.target || ""}
+                    </span>
+                    {primaryBadge && (
                       <span
-                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
+                        title={badges.map((b) => b.fullLabel).join(" · ")}
+                        className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[8.5px] font-bold uppercase tracking-[0.04em] shrink-0 whitespace-nowrap"
                         style={{
-                          background: "var(--sem-crimson-soft)",
-                          border: "1px solid rgba(239,68,68,0.6)",
-                          color: "var(--crit-text)",
+                          background: primaryBadge.bg,
+                          border: `1px solid ${primaryBadge.border}`,
+                          color: primaryBadge.color,
                         }}
                       >
-                        IN-KERNEL BLOCKED
+                        {primaryBadge.id === "blocked" ? "BLOCKED" : primaryBadge.label}
                       </span>
                     )}
-                    {(evt.evasion || evt.category === "evasion" || ["memfd_create", "execveat", "io_uring_submit_req"].includes(evt.syscall)) && (
+                    {extraBadges.length > 0 && (
                       <span
-                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
+                        title={`Additional tags: ${extraBadges.map((b) => b.fullLabel).join(", ")}`}
+                        className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[8.5px] font-bold shrink-0 cursor-help"
                         style={{
-                          background: "var(--sem-amber-soft)",
-                          border: "1px solid rgba(245,158,11,0.55)",
+                          background: "var(--accent-soft)",
+                          border: "1px solid var(--accent-border)",
                           color: "var(--accent)",
                         }}
                       >
-                        EVASION
+                        +{extraBadges.length}
                       </span>
                     )}
-                    {evt.rule_type === "stateful" && (
-                      <span
-                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
-                        style={{
-                          background: "var(--sem-crimson-soft)",
-                          border: "1px solid rgba(239,68,68,0.45)",
-                          color: "var(--crit-text)",
-                        }}
-                      >
-                        STATEFUL CHAIN
-                      </span>
-                    )}
-                    {evt.target || ""}
                   </span>
                 </div>
               );
@@ -376,9 +420,9 @@ function EventStream({
         )}
       </div>
 
-      {/* Balanced Flush Bottom Event Forensics Inspector */}
+      {/* Fitts's Law: Sticky Incident Action Bar + Progressive Disclosure Forensics */}
       <div
-        className="flex-none min-h-[120px] px-3.5 py-3 flex flex-col justify-center gap-2 border-t"
+        className="flex-none min-h-[168px] max-h-[216px] flex flex-col border-t overflow-hidden"
         style={{
           background: "var(--bg-inspector)",
           borderColor: "var(--hairline-strong)",
@@ -386,7 +430,7 @@ function EventStream({
         }}
       >
         {!selectedEvent ? (
-          <div className="flex flex-col justify-center gap-1 min-h-[82px] text-[12px]" style={{ color: "var(--text-muted)" }}>
+          <div className="flex flex-col justify-center gap-1 px-3.5 py-4 min-h-[120px] text-[12px]" style={{ color: "var(--text-muted)" }}>
             <span className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
               Event Forensics
             </span>
@@ -394,9 +438,70 @@ function EventStream({
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-2">
+            {/* Sticky Incident Action Bar */}
+            <div
+              className="flex-none sticky top-0 z-10 px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap border-b"
+              style={{ background: "var(--bg-header)", borderColor: "var(--hairline)" }}
+            >
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span className="text-[9.5px] font-bold uppercase tracking-[0.1em] mr-1" style={{ color: "var(--accent)" }}>
+                  Event Forensics
+                </span>
+                {selectedBadges.map((b) => (
+                  <span
+                    key={b.id}
+                    className="mono inline-flex items-center px-1.5 py-0.5 rounded text-[8.5px] font-bold uppercase tracking-[0.04em]"
+                    style={{ background: b.bg, border: `1px solid ${b.border}`, color: b.color }}
+                  >
+                    {b.fullLabel}
+                  </span>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onControlProcess?.("pause", selectedEvent.pid)}
+                  title={`Freeze PID ${selectedEvent.pid} (SIGSTOP)`}
+                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors"
+                  style={{
+                    background: "var(--bg-control)",
+                    border: "1px solid var(--hairline-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <Pause className="w-3 h-3 fill-current" />
+                  Freeze
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onControlProcess?.("kill", selectedEvent.pid)}
+                  title={`Terminate PID ${selectedEvent.pid} (SIGKILL)`}
+                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors"
+                  style={{
+                    background: "var(--sem-crimson-soft)",
+                    border: "1px solid rgba(239,68,68,0.45)",
+                    color: "var(--crit-text)",
+                  }}
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  Kill
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAnalyzeThreat?.({ eventId: selectedEvent.id, pid: selectedEvent.pid, event: selectedEvent })}
+                  className="btn-amber inline-flex items-center gap-1.5 h-[28px] px-3 rounded text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                  title="Run AI / Heuristic Threat Triage and author a blocking rule"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Analyze Threat
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Forensic Details */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col gap-1.5">
               <div
-                className="mono flex-1 min-w-0 px-2.5 py-1.5 rounded text-[12px] font-medium overflow-x-auto whitespace-nowrap"
+                className="mono flex-none shrink-0 px-2.5 py-1.5 rounded text-[11px] font-medium overflow-x-auto whitespace-nowrap"
                 style={{
                   background: "var(--bg-well)",
                   border: "1px solid var(--hairline-strong)",
@@ -405,114 +510,91 @@ function EventStream({
               >
                 {selectedEvent.raw_call || `${selectedEvent.syscall}("${selectedEvent.target || ""}")`}
               </div>
-              <button
-                type="button"
-                onClick={() => onAnalyzeThreat?.({ eventId: selectedEvent.id, pid: selectedEvent.pid, event: selectedEvent })}
-                className="btn-amber inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
-                title="Run AI / Heuristic Threat Triage and author a blocking rule"
-              >
-                <Sparkles className="w-3 h-3" />
-                Analyze Threat
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
-              <div
-                className="flex items-center gap-2 min-w-0 flex-wrap px-2.5 py-1 rounded"
-                style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
-              >
-                <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
-                  Rule
-                </span>
-                <span className="mono truncate" style={{ color: "var(--text-primary)" }}>
-                  {selectedEvent.rule_matched || "baseline"}
-                </span>
-                <span
-                  className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase"
-                  style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+
+              <div className="flex-none shrink-0 grid grid-cols-2 gap-1.5 text-[11px]">
+                <div
+                  className="flex items-center gap-2 min-w-0 flex-wrap px-2.5 py-1 rounded"
+                  style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
                 >
-                  {selectedEvent.policy_profile || profile}
-                </span>
-              </div>
-              <div
-                className="flex items-center gap-2 min-w-0 flex-wrap px-2.5 py-1 rounded"
-                style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
-              >
-                <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
-                  MITRE
-                </span>
-                {selectedEvent.mitre_tag ? (
+                  <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
+                    Rule
+                  </span>
+                  <span className="mono truncate" title={selectedEvent.rule_matched || "baseline"} style={{ color: "var(--text-primary)" }}>
+                    {selectedEvent.rule_matched || "baseline"}
+                  </span>
                   <span
-                    className="mono px-1.5 py-0.5 rounded text-[10px] font-semibold truncate"
-                    style={{
-                      background: "var(--sem-amber-soft)",
-                      border: "1px solid rgba(245,158,11,0.35)",
-                      color: "var(--accent)",
-                    }}
+                    className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase"
+                    style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
                   >
-                    {selectedEvent.mitre_tag}
+                    {selectedEvent.policy_profile || profile}
                   </span>
-                ) : (
-                  <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-                    Baseline Telemetry
+                </div>
+                <div
+                  className="flex items-center gap-2 min-w-0 flex-wrap px-2.5 py-1 rounded"
+                  style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
+                >
+                  <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
+                    MITRE
                   </span>
+                  {selectedEvent.mitre_tag ? (
+                    <span
+                      className="mono px-1.5 py-0.5 rounded text-[9.5px] font-semibold truncate"
+                      title={selectedEvent.mitre_tag}
+                      style={{
+                        background: "var(--accent-soft)",
+                        border: "1px solid var(--accent-border)",
+                        color: "var(--accent)",
+                      }}
+                    >
+                      {selectedEvent.mitre_tag}
+                    </span>
+                  ) : (
+                    <span className="mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                      Baseline Telemetry
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="col-span-2 flex items-center gap-2 min-w-0 px-2.5 py-1 rounded"
+                  style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
+                >
+                  <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
+                    Exec Chain
+                  </span>
+                  <span className="mono truncate text-[10.5px]" title={execChain} style={{ color: "var(--text-secondary)" }}>
+                    {execChain}
+                  </span>
+                </div>
+                <div
+                  className="col-span-2 flex items-start gap-2 min-w-0 px-2.5 py-1 rounded"
+                  style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
+                >
+                  <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0 mt-0.5" style={{ color: "var(--text-muted)" }}>
+                    Assessment
+                  </span>
+                  <span className="mono text-[10.5px] leading-snug" style={{ color: "var(--text-primary)" }}>
+                    {selectedEvent.reason || "—"} · <strong>{selectedEvent.risk_score ?? 0}/100</strong>
+                  </span>
+                </div>
+                {selectedEvent.rule_type === "stateful" && selectedEvent.matched_steps?.length > 0 && (
+                  <div
+                    className="col-span-2 flex flex-col gap-1 px-2.5 py-1.5 rounded"
+                    style={{ background: "rgba(239,68,68,0.06)", border: "1px solid rgba(239,68,68,0.32)" }}
+                  >
+                    <span className="mono text-[9.5px] font-bold uppercase tracking-[0.09em]" style={{ color: "var(--crit-text)" }}>
+                      Stateful Chain Sequence ({selectedEvent.matched_steps.length} steps)
+                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      {selectedEvent.matched_steps.map((st, idx) => (
+                        <div key={idx} className="mono text-[10px] truncate" title={`${st.syscall} -> ${st.target}`} style={{ color: "var(--text-secondary)" }}>
+                          <span style={{ color: "var(--accent)", fontWeight: 700 }}>#{st.step || idx + 1}</span>{" "}
+                          [{formatTime(st.timestamp)}] PID {st.pid} ({st.comm}) {st.syscall} → {st.target}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
-              <div
-                className="col-span-2 flex items-center gap-2 min-w-0 px-2.5 py-1 rounded"
-                style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
-              >
-                <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
-                  Exec Chain
-                </span>
-                <span className="mono truncate text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  {execChain}
-                </span>
-              </div>
-              <div
-                className="col-span-2 flex items-center gap-2 min-w-0 px-2.5 py-1 rounded"
-                style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
-              >
-                <span className="text-[9.5px] font-bold uppercase tracking-[0.09em] shrink-0" style={{ color: "var(--text-muted)" }}>
-                  Assessment
-                </span>
-                <span className="mono truncate text-[11.5px]" style={{ color: "var(--text-primary)" }}>
-                  {selectedEvent.blocked_in_kernel && (
-                    <span
-                      className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase"
-                      style={{ background: "var(--sem-crimson-soft)", border: "1px solid rgba(239,68,68,0.6)", color: "var(--crit-text)" }}
-                    >
-                      IN-KERNEL BLOCKED ({selectedEvent.block_method || "SIGSTOP"})
-                    </span>
-                  )}
-                  {(selectedEvent.evasion || selectedEvent.category === "evasion") && (
-                    <span
-                      className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase"
-                      style={{ background: "var(--sem-amber-soft)", border: "1px solid rgba(245,158,11,0.5)", color: "var(--accent)" }}
-                    >
-                      EVASION
-                    </span>
-                  )}
-                  {selectedEvent.reason || "—"} · {selectedEvent.risk_score ?? 0}/100
-                </span>
-              </div>
-              {selectedEvent.rule_type === "stateful" && selectedEvent.matched_steps?.length > 0 && (
-                <div
-                  className="col-span-2 flex flex-col gap-1 px-2.5 py-1.5 rounded"
-                  style={{ background: "rgba(239,68,68,0.06)", border: "1px solid rgba(239,68,68,0.32)" }}
-                >
-                  <span className="mono text-[9.5px] font-bold uppercase tracking-[0.09em]" style={{ color: "var(--crit-text)" }}>
-                    Stateful Chain Sequence ({selectedEvent.matched_steps.length} steps)
-                  </span>
-                  <div className="flex flex-col gap-0.5 max-h-[64px] overflow-y-auto">
-                    {selectedEvent.matched_steps.map((st, idx) => (
-                      <div key={idx} className="mono text-[10px] truncate" style={{ color: "var(--text-secondary)" }}>
-                        <span style={{ color: "var(--accent)", fontWeight: 700 }}>#{st.step || idx + 1}</span>{" "}
-                        [{formatTime(st.timestamp)}] PID {st.pid} ({st.comm}) {st.syscall} → {st.target}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </>
         )}

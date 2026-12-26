@@ -137,14 +137,18 @@ export default function FlightRecorder({
             )}
           </div>
           <div className="relative flex items-center h-[14px]">
+            <label htmlFor="aegis-timeline-scrubber" className="sr-only">
+              Timeline event scrubber
+            </label>
             <input
+              id="aegis-timeline-scrubber"
+              name="timeline_index"
               type="range"
               min={0}
               max={total}
               value={current}
               disabled={total === 0}
               onChange={(e) => onScrub(Number(e.target.value))}
-              aria-label="Timeline event scrubber"
               className="timeline-slider"
             />
           </div>
@@ -167,9 +171,9 @@ export default function FlightRecorder({
                   onClick={() => onSetSpeed(s)}
                   className="mono h-[20px] px-2 rounded text-[10px] font-semibold cursor-pointer"
                   style={{
-                    background: active ? "var(--bg-row-hover)" : "transparent",
+                    background: active ? "var(--accent-soft)" : "transparent",
                     color: active ? "var(--accent)" : "var(--text-muted)",
-                    boxShadow: active ? "inset 0 0 0 1px rgba(245,158,11,0.35)" : "none",
+                    boxShadow: active ? "inset 0 0 0 1px var(--accent-border)" : "none",
                   }}
                 >
                   {s}x
@@ -199,7 +203,7 @@ export default function FlightRecorder({
             onClick={() => setDrawerOpen((o) => !o)}
             className="mono inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer"
             style={{
-              background: drawerOpen ? "var(--sem-amber-soft)" : "var(--bg-control)",
+              background: drawerOpen ? "var(--accent-soft)" : "var(--bg-control)",
               border: `1px solid ${drawerOpen ? "var(--accent)" : "var(--hairline-strong)"}`,
               color: drawerOpen ? "var(--accent)" : "var(--text-secondary)",
             }}
