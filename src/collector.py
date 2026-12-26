@@ -1,9 +1,10 @@
-"""Dual-mode telemetry collector: live eBPF (BCC) on Linux and deterministic Mock Mode."""
+"""Tri-engine telemetry collector: libbpf CO-RE ring buffer, BCC fallback, and Mock Mode."""
 
 from __future__ import annotations
 
 import ctypes as ct
 import hashlib
+import json
 import os
 import platform
 import shlex
@@ -20,12 +21,20 @@ from src.controller import ProcessController
 from src.rules import RuleEngine
 
 PROBES_PATH = Path(__file__).resolve().parent / "kernel" / "probes.c"
+CORE_AGENT_PATH = Path(__file__).resolve().parent / "kernel" / "core" / "aegis-agent"
 
 EVENT_OPENAT = 1
 EVENT_EXECVE = 2
 EVENT_TCP_CONNECT = 3
 EVENT_UNLINKAT = 4
 EVENT_EXIT = 5
+EVENT_MEMFD_CREATE = 6
+EVENT_EXECVEAT = 7
+EVENT_IO_URING_SUBMIT = 8
+EVENT_LSM_FILE_OPEN = 9
+
+BLOCKED_SENSITIVE_MARKERS = (".env", "fake_id_rsa", "id_rsa", "/etc/shadow")
+EVASION_SYSCALLS = ("memfd_create", "execveat", "io_uring_submit_req")
 
 SCENARIOS: dict[str, dict[str, str]] = {
     "credential_stealer": {
@@ -49,24 +58,146 @@ SCENARIOS: dict[str, dict[str, str]] = {
         "profile": "strict",
         "description": "Spawns a 3-level python3 -> bash -> nc/curl tree, reads /etc/passwd, and attempts outbound C2 socket connection.",
     },
+    "fileless_malware": {
+        "id": "fileless_malware",
+        "label": "Scenario D — Fileless Malware",
+        "script": "python3 demo/fileless_sim.py",
+        "profile": "strict",
+        "description": "Stages an anonymous RAM payload with memfd_create and executes it in-memory via execveat (MITRE T1620).",
+    },
+    "iouring_stealth": {
+        "id": "iouring_stealth",
+        "label": "Scenario E — io_uring Stealth Exfiltration",
+        "script": "python3 demo/iouring_sim.py",
+        "profile": "strict",
+        "description": "Submits async io_uring SQEs to bypass classic syscall hooks while reading .env and exfiltrating over TCP (MITRE T1562.001).",
+    },
 }
 
 EventCallback = Callable[[str, dict[str, Any]], None]
 FreezeCallback = Callable[[str, dict[str, Any]], None]
 CompleteCallback = Callable[[str, str], None]
+KernelStatsCallback = Callable[[dict[str, Any]], None]
+
+
+def detect_engine(mock: bool = False) -> tuple[str, str]:
+    """Select telemetry engine: (1) libbpf CO-RE -> (2) BCC -> (3) Mock Mode."""
+    if mock:
+        return "mock", "Requested --mock mode"
+    if platform.system() != "Linux":
+        return "mock", f"Live eBPF requires Linux (detected {platform.system()})"
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        return "mock", "Live eBPF requires root privileges (CAP_BPF / sudo)"
+    if CORE_AGENT_PATH.is_file() and os.access(CORE_AGENT_PATH, os.X_OK):
+        return "libbpf-core", "Live libbpf CO-RE ring-buffer engine active"
+    try:
+        import bcc  # type: ignore  # noqa: F401
+        return "bcc", "Live Linux BCC eBPF kernel tracing active"
+    except ImportError:
+        return "mock", "Neither compiled aegis-agent nor python3-bpfcc is available"
 
 
 def is_ebpf_available() -> tuple[bool, str]:
-    """Check whether live BCC eBPF kernel tracing is usable in this environment."""
-    if platform.system() != "Linux":
-        return False, f"Live eBPF requires Linux (detected {platform.system()})"
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        return False, "Live eBPF requires root privileges (CAP_BPF / sudo)"
+    """Check whether any live Linux eBPF backend (libbpf CO-RE or BCC) is usable."""
+    engine, reason = detect_engine(mock=False)
+    return engine != "mock", reason
+
+
+def parse_core_agent_line(line: str) -> dict[str, Any] | None:
+    """Parse one stdout JSON line emitted by src/kernel/core/aegis-agent."""
+    raw = (line or "").strip()
+    if not raw or not raw.startswith("{"):
+        return None
     try:
-        import bcc  # type: ignore  # noqa: F401
-    except ImportError:
-        return False, "Python BCC module (python3-bpfcc) is not installed"
-    return True, "ebpf"
+        obj = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+
+    msg_type = obj.get("type")
+    if msg_type == "kernel_stats":
+        return {
+            "type": "kernel_stats",
+            "events_emitted": int(obj.get("events_emitted", 0)),
+            "events_filtered": int(obj.get("events_filtered", 0)),
+            "ringbuf_drops": int(obj.get("ringbuf_drops", 0)),
+            "in_kernel_blocks": int(obj.get("in_kernel_blocks", 0)),
+            "filtering_enabled": bool(obj.get("filtering_enabled", True)),
+            "in_kernel_blocking": bool(obj.get("in_kernel_blocking", False)),
+            "lsm_active": bool(obj.get("lsm_active", False)),
+        }
+
+    if msg_type != "event":
+        return None
+
+    evt_type = int(obj.get("event_type", 0))
+    syscall = str(obj.get("syscall") or "").lower()
+    target = str(obj.get("target") or "")
+    args_str = str(obj.get("args") or "")
+    flags = int(obj.get("flags", 0))
+    blocked = bool(obj.get("blocked_in_kernel", False))
+    block_method = str(obj.get("block_method") or ("SIGSTOP" if blocked else "none"))
+
+    if evt_type == EVENT_OPENAT or evt_type == EVENT_LSM_FILE_OPEN:
+        category = "file"
+        syscall = syscall or "openat"
+        details: dict[str, Any] = {"flags": flags}
+        if evt_type == EVENT_LSM_FILE_OPEN:
+            details["lsm_denied"] = True
+    elif evt_type == EVENT_EXECVE:
+        category = "process"
+        syscall = syscall or "execve"
+        details = {"args": args_str}
+    elif evt_type == EVENT_TCP_CONNECT:
+        category = "network"
+        syscall = syscall or "tcp_v4_connect"
+        ip = str(obj.get("ip") or "")
+        port = int(obj.get("port", 0))
+        if not target and ip:
+            target = f"{ip}:{port}"
+        details = {"ip": ip, "port": port}
+    elif evt_type == EVENT_UNLINKAT:
+        category = "delete"
+        syscall = syscall or "unlinkat"
+        details = {"flags": flags}
+    elif evt_type == EVENT_EXIT:
+        category = "process"
+        syscall = "exit"
+        details = {}
+    elif evt_type == EVENT_MEMFD_CREATE:
+        category = "evasion"
+        syscall = "memfd_create"
+        details = {"flags": flags, "note": args_str}
+    elif evt_type == EVENT_EXECVEAT:
+        category = "evasion"
+        syscall = "execveat"
+        details = {"flags": flags, "note": args_str}
+    elif evt_type == EVENT_IO_URING_SUBMIT:
+        category = "evasion"
+        syscall = "io_uring_submit_req"
+        details = {"opcode": flags, "note": args_str}
+    else:
+        return None
+
+    return {
+        "type": "event",
+        "event": {
+            "timestamp": _utc_now_iso(),
+            "timestamp_ms": int(time.time() * 1000),
+            "pid": int(obj.get("pid", 0)),
+            "ppid": int(obj.get("ppid", 0)),
+            "uid": int(obj.get("uid", 0)),
+            "comm": str(obj.get("comm") or ""),
+            "category": category,
+            "syscall": syscall,
+            "target": target,
+            "details": details,
+            "blocked_in_kernel": blocked,
+            "block_method": block_method,
+            "evasion": category == "evasion",
+        },
+    }
 
 
 def _utc_now_iso() -> str:
@@ -91,8 +222,11 @@ class EventCollector:
         on_event: EventCallback | None = None,
         on_freeze: FreezeCallback | None = None,
         on_complete: CompleteCallback | None = None,
+        on_kernel_stats: KernelStatsCallback | None = None,
         mock: bool = False,
         auto_freeze: bool = False,
+        filtering_enabled: bool = True,
+        in_kernel_blocking: bool = False,
         demo: bool = False,
         scenario: str | None = None,
         step_delay: float = 0.45,
@@ -106,19 +240,19 @@ class EventCollector:
         self.on_event = on_event
         self.on_freeze = on_freeze
         self.on_complete = on_complete
+        self.on_kernel_stats = on_kernel_stats
         self.auto_freeze = auto_freeze
+        self.filtering_enabled = bool(filtering_enabled)
+        self.in_kernel_blocking = bool(in_kernel_blocking)
         self.demo = demo
         self.scenario = scenario or ("credential_stealer" if demo else None)
         self.step_delay = max(0.0, float(step_delay))
         self.speed = max(0.25, min(4.0, float(speed)))
 
-        ebpf_ok, ebpf_reason = is_ebpf_available()
-        if mock or not ebpf_ok:
-            self.mode = "mock"
-            self.mode_reason = "Requested --mock mode" if mock else ebpf_reason
-        else:
-            self.mode = "ebpf"
-            self.mode_reason = "Live Linux eBPF kernel tracing active"
+        selected_engine, engine_reason = detect_engine(mock=mock)
+        self.engine = selected_engine
+        self.mode = "mock" if selected_engine == "mock" else "ebpf"
+        self.mode_reason = engine_reason
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -126,10 +260,40 @@ class EventCollector:
         self._allowlisted_pids: set[int] = set()
         self._active_pids: set[int] = set()
         self._proc: subprocess.Popen[Any] | None = None
+        self._agent_proc: subprocess.Popen[str] | None = None
 
     def set_auto_freeze(self, enabled: bool) -> None:
         with self._lock:
             self.auto_freeze = bool(enabled)
+
+    def _send_agent_cmd(self, payload: dict[str, Any]) -> None:
+        with self._lock:
+            agent = self._agent_proc
+        if agent and agent.poll() is None and agent.stdin:
+            try:
+                agent.stdin.write(json.dumps(payload) + "\n")
+                agent.stdin.flush()
+            except OSError:
+                pass
+
+    def update_kernel_config(
+        self,
+        filtering_enabled: bool | None = None,
+        in_kernel_blocking: bool | None = None,
+        ignore_pid: int | None = None,
+    ) -> None:
+        """Apply live BPF map config updates (CO-RE stdin JSON or Mock Mode flags)."""
+        with self._lock:
+            if filtering_enabled is not None:
+                self.filtering_enabled = bool(filtering_enabled)
+            if in_kernel_blocking is not None:
+                self.in_kernel_blocking = bool(in_kernel_blocking)
+        if filtering_enabled is not None:
+            self._send_agent_cmd({"cmd": "set_filtering", "enabled": bool(filtering_enabled)})
+        if in_kernel_blocking is not None:
+            self._send_agent_cmd({"cmd": "set_in_kernel_block", "enabled": bool(in_kernel_blocking)})
+        if ignore_pid is not None and int(ignore_pid) > 0:
+            self._send_agent_cmd({"cmd": "ignore_pid", "pid": int(ignore_pid)})
 
     def set_speed(self, speed: float) -> float:
         """Update playback speed multiplier (0.25x .. 4.0x) dynamically mid-session."""
@@ -146,22 +310,29 @@ class EventCollector:
         """Start the collector loop on a daemon thread."""
         self.rule_engine.reset_state()
         self._stop_event.clear()
-        target = self._run_mock_loop if self.mode == "mock" else self._run_ebpf_loop
+        if self.engine == "libbpf-core":
+            target = self._run_core_agent_loop
+        elif self.engine == "bcc":
+            target = self._run_ebpf_loop
+        else:
+            target = self._run_mock_loop
         self._thread = threading.Thread(target=target, name=f"xray-collector-{self.session_id}", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         """Signal the collector loop to stop and wake any paused mock PIDs."""
         self._stop_event.set()
+        self._send_agent_cmd({"cmd": "shutdown"})
         with self._lock:
             pids = list(self._active_pids)
         for pid in pids:
             self.controller.resume(pid)
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except OSError:
-                pass
+        for p in (self._agent_proc, self._proc):
+            if p and p.poll() is None:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
 
     def join(self, timeout: float | None = None) -> None:
         if self._thread is not None:
@@ -326,12 +497,71 @@ class EventCollector:
              "target": "/usr/lib/locale/locale-archive", "details": {"flags": "O_RDONLY"}},
         ]
 
+    def _build_fileless_sequence(self) -> list[dict[str, Any]]:
+        """Deterministic 10-event trace modeling Scenario D (demo/fileless_sim.py)."""
+        root_pid = self.target_pid or 44100
+        ppid = root_pid - 20
+        child_pid = root_pid + 1
+        return [
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "file", "syscall": "openat",
+             "target": "/usr/lib/python3.12/os.py", "details": {"flags": "O_RDONLY"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "evasion", "syscall": "memfd_create",
+             "target": "aegis_memfd_test", "evasion": True, "details": {"flags": "MFD_CLOEXEC"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "file", "syscall": "openat",
+             "target": "/proc/self/fd/5", "details": {"flags": "O_RDWR"}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "evasion", "syscall": "execveat",
+             "target": "/proc/self/fd/5", "evasion": True, "details": {"fd": 5, "flags": "AT_EMPTY_PATH"}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "file", "syscall": "openat",
+             "target": "/home/analyst/.ssh/fake_id_rsa", "details": {"flags": "O_RDONLY"}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "file", "syscall": "openat",
+             "target": "/app/.env", "details": {"flags": "O_RDONLY"}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "evasion", "syscall": "memfd_create",
+             "target": "jit_loader_stage2", "evasion": True, "details": {"flags": "MFD_CLOEXEC"}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "network", "syscall": "tcp_v4_connect",
+             "target": "198.51.100.88:4444", "details": {"ip": "198.51.100.88", "port": 4444}},
+            {"pid": child_pid, "ppid": root_pid, "comm": "memfd:stage", "category": "delete", "syscall": "unlinkat",
+             "target": "/tmp/aegis_drop.lock", "details": {"flags": 0}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "network", "syscall": "tcp_v4_connect",
+             "target": "104.21.48.19:443", "details": {"ip": "104.21.48.19", "port": 443}},
+        ]
+
+    def _build_iouring_sequence(self) -> list[dict[str, Any]]:
+        """Deterministic 10-event trace modeling Scenario E (demo/iouring_sim.py)."""
+        root_pid = self.target_pid or 45100
+        ppid = root_pid - 20
+        return [
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "file", "syscall": "openat",
+             "target": "/usr/lib/x86_64-linux-gnu/liburing.so.2", "details": {"flags": "O_RDONLY"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "evasion", "syscall": "io_uring_submit_req",
+             "target": "IORING_OP_OPENAT:/app/.env", "evasion": True, "details": {"opcode": "IORING_OP_OPENAT"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "file", "syscall": "openat",
+             "target": "/app/.env", "details": {"flags": "O_RDONLY"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "evasion", "syscall": "io_uring_submit_req",
+             "target": "IORING_OP_READ:/home/analyst/.ssh/fake_id_rsa", "evasion": True, "details": {"opcode": "IORING_OP_READ"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "file", "syscall": "openat",
+             "target": "/home/analyst/.ssh/fake_id_rsa", "details": {"flags": "O_RDONLY"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "evasion", "syscall": "io_uring_submit_req",
+             "target": "IORING_OP_CONNECT:185.220.101.99:4444", "evasion": True, "details": {"opcode": "IORING_OP_CONNECT"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "network", "syscall": "tcp_v4_connect",
+             "target": "185.220.101.99:4444", "details": {"ip": "185.220.101.99", "port": 4444}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "evasion", "syscall": "io_uring_submit_req",
+             "target": "IORING_OP_UNLINKAT:/tmp/iouring_trace.tmp", "evasion": True, "details": {"opcode": "IORING_OP_UNLINKAT"}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "delete", "syscall": "unlinkat",
+             "target": "/tmp/iouring_trace.tmp", "details": {"flags": 0}},
+            {"pid": root_pid, "ppid": ppid, "comm": "python3", "category": "network", "syscall": "tcp_v4_connect",
+             "target": "198.51.100.42:8443", "details": {"ip": "198.51.100.42", "port": 8443}},
+        ]
+
     def _resolve_mock_sequence(self) -> tuple[list[dict[str, Any]], bool]:
         """Pick deterministic event sequence based on explicit scenario or command name."""
         cmd_low = self.command.lower()
         sc = (self.scenario or "").lower()
         if sc == "clean_calculator":
             return self._build_clean_calculator_sequence(), False
+        if sc == "fileless_malware" or "fileless_sim" in cmd_low:
+            return self._build_fileless_sequence(), False
+        if sc == "iouring_stealth" or "iouring_sim" in cmd_low:
+            return self._build_iouring_sequence(), False
         if sc == "ransomware_burst" or "ransomware_sim" in cmd_low:
             return self._build_ransomware_sequence(), True
         if sc == "reverse_shell" or "revshell_sim" in cmd_low:
@@ -393,6 +623,26 @@ class EventCollector:
                 step_ms = 120 if (fast_burst and event.get("category") == "delete") else 350
                 event["timestamp_ms"] = base_ms + (idx * step_ms)
 
+                with self._lock:
+                    flt_on = self.filtering_enabled
+                    blk_on = self.in_kernel_blocking
+
+                # Simulate in-kernel loader noise suppression without dropping deterministic events
+                if flt_on and self.on_kernel_stats:
+                    self.on_kernel_stats({"delta_filtered": 3})
+
+                tgt_low = str(event.get("target") or "").lower()
+                sc_low = str(event.get("syscall") or "").lower()
+                should_kernel_block = blk_on and (
+                    sc_low in EVASION_SYSCALLS
+                    or any(m in tgt_low for m in BLOCKED_SENSITIVE_MARKERS)
+                )
+                if should_kernel_block:
+                    event["blocked_in_kernel"] = True
+                    event["block_method"] = "SIGSTOP"
+                    if self.on_kernel_stats:
+                        self.on_kernel_stats({"delta_blocks": 1})
+
                 keep_going = self._emit_and_defend(event)
                 if not keep_going:
                     final_status = "killed"
@@ -404,6 +654,73 @@ class EventCollector:
                     base_delay = self.step_delay * 0.35 if (fast_burst and event.get("category") == "delete") else self.step_delay
                     self._stop_event.wait(base_delay / cur_speed)
         finally:
+            if self.on_complete:
+                self.on_complete(self.session_id, final_status)
+
+    def _run_core_agent_loop(self) -> None:
+        """Live Linux libbpf CO-RE ring-buffer collector via src/kernel/core/aegis-agent."""
+        final_status = "completed"
+        try:
+            if self.command and not self.target_pid:
+                argv = shlex.split(self.command)
+                self._proc = subprocess.Popen(argv)
+                self.target_pid = self._proc.pid
+                self.controller.register(self.target_pid, proc=self._proc, mock=False)
+            elif self.target_pid:
+                self.controller.register(self.target_pid, mock=False)
+            else:
+                raise ValueError("Either command or target_pid is required in libbpf-core mode")
+
+            cmd = [str(CORE_AGENT_PATH), "--pid", str(self.target_pid)]
+            if not self.filtering_enabled:
+                cmd.append("--no-filter")
+            if self.in_kernel_blocking:
+                cmd.append("--in-kernel-block")
+
+            self._agent_proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            self._send_agent_cmd({"cmd": "ignore_pid", "pid": os.getpid()})
+            with self._lock:
+                self._active_pids.add(self.target_pid)
+
+            stdout = self._agent_proc.stdout
+            if stdout:
+                for line in stdout:
+                    if self._stop_event.is_set():
+                        break
+                    parsed = parse_core_agent_line(line)
+                    if not parsed:
+                        continue
+                    if parsed["type"] == "kernel_stats":
+                        if self.on_kernel_stats:
+                            self.on_kernel_stats(parsed)
+                        continue
+                    evt = parsed["event"]
+                    pid = int(evt.get("pid", 0))
+                    if pid > 0:
+                        self.controller.register(pid, mock=False)
+                    if not self._emit_and_defend(evt):
+                        self._stop_event.set()
+                        break
+
+            if self._stop_event.is_set():
+                final_status = "stopped"
+        except Exception:
+            final_status = "error"
+            raise
+        finally:
+            self._send_agent_cmd({"cmd": "shutdown"})
+            if self._agent_proc and self._agent_proc.poll() is None:
+                try:
+                    self._agent_proc.terminate()
+                except OSError:
+                    pass
             if self.on_complete:
                 self.on_complete(self.session_id, final_status)
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { Sparkles } from "lucide-react";
 
-export default function FreezeModal({ activeFreeze, onDecision }) {
+export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat }) {
   const killBtnRef = useRef(null);
   const resumeBtnRef = useRef(null);
   const prevFocusRef = useRef(null);
@@ -118,8 +119,8 @@ export default function FreezeModal({ activeFreeze, onDecision }) {
                   <span
                     className="mono inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold"
                     style={{
-                      background: "var(--sem-amber-soft)",
-                      border: "1px solid rgba(245,158,11,0.36)",
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent-border)",
                       color: "var(--accent)",
                     }}
                   >
@@ -131,7 +132,7 @@ export default function FreezeModal({ activeFreeze, onDecision }) {
                 <dt className="text-[9px] font-bold uppercase tracking-[0.08em] mb-0.5" style={{ color: "var(--text-dim)" }}>
                   Target / Raw Call
                 </dt>
-                <dd className="mono m-0 text-[12px] break-all" style={{ color: "var(--text-primary)" }}>
+                <dd className="mono m-0 text-[12px] break-words overflow-x-auto" style={{ color: "var(--text-primary)" }}>
                   {activeFreeze.raw_call || activeFreeze.target || "—"}
                 </dd>
               </div>
@@ -145,27 +146,42 @@ export default function FreezeModal({ activeFreeze, onDecision }) {
               </div>
             </dl>
 
-            <div className="flex items-center justify-end gap-2.5 flex-wrap">
+            <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1 border-t" style={{ borderColor: "var(--hairline)" }}>
               <button
-                ref={killBtnRef}
                 type="button"
-                onClick={() => onDecision("kill")}
-                className="h-[34px] px-3.5 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
+                onClick={() => onAnalyzeThreat?.({ pid: activeFreeze.pid, event: activeFreeze })}
+                className="inline-flex items-center gap-1.5 h-[38px] px-3.5 rounded text-[12px] font-semibold cursor-pointer transition-colors"
                 style={{
-                  background: "#EF4444",
-                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
+                  background: "var(--bg-control)",
+                  border: "1px solid var(--hairline-strong)",
+                  color: "var(--accent)",
                 }}
               >
-                Kill Process (SIGKILL)
+                <Sparkles className="w-3.5 h-3.5" />
+                Analyze Threat
               </button>
-              <button
-                ref={resumeBtnRef}
-                type="button"
-                onClick={() => onDecision("resume")}
-                className="btn-amber h-[34px] px-3.5 rounded text-[12px] cursor-pointer"
-              >
-                Resume &amp; Allow (SIGCONT)
-              </button>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  ref={killBtnRef}
+                  type="button"
+                  onClick={() => onDecision("kill")}
+                  className="h-[38px] px-4 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
+                  style={{
+                    background: "#EF4444",
+                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
+                  }}
+                >
+                  Kill Process (SIGKILL)
+                </button>
+                <button
+                  ref={resumeBtnRef}
+                  type="button"
+                  onClick={() => onDecision("resume")}
+                  className="btn-amber h-[38px] px-4 rounded text-[12px] cursor-pointer"
+                >
+                  Resume &amp; Allow (SIGCONT)
+                </button>
+              </div>
             </div>
           </motion.div>
         </motion.div>

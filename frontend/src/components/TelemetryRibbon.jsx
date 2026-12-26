@@ -67,7 +67,7 @@ export default function TelemetryRibbon({
                   background: isImpact
                     ? "var(--sem-crimson-soft)"
                     : isLit
-                      ? "var(--sem-amber-soft)"
+                      ? "var(--accent-soft)"
                       : "transparent",
                   color: isImpact ? "var(--crit-text)" : isLit ? "var(--text-primary)" : "var(--text-dim)",
                   border: isSelected
@@ -75,7 +75,7 @@ export default function TelemetryRibbon({
                     : isImpact
                       ? "1px solid rgba(239,68,68,0.45)"
                       : isLit
-                        ? "1px solid rgba(245,158,11,0.34)"
+                        ? "1px solid var(--accent-border)"
                         : "1px solid transparent",
                   boxShadow: isSelected ? "0 0 0 2px var(--accent-ring)" : "none",
                 }}
@@ -113,7 +113,7 @@ export default function TelemetryRibbon({
                 background: isActive
                   ? k.isCrit
                     ? "var(--sem-crimson-soft)"
-                    : "var(--sem-amber-soft)"
+                    : "var(--accent-soft)"
                   : beamActive
                     ? "rgba(239,68,68,0.08)"
                     : "transparent",

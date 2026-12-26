@@ -1,4 +1,17 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
+import { Check, Download, ShieldPlus } from "lucide-react";
+
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 export default function AnalyticsTab({
   displayedEvents,
@@ -8,16 +21,32 @@ export default function AnalyticsTab({
   diffData,
   onRunQuickDiff,
   onRunCustomDiff,
+  activeBaseline,
+  generatedProfile,
+  onGenerateBaseline,
+  onApplyBaseline,
   theme,
 }) {
   const [baselineSel, setBaselineSel] = useState("clean-baseline");
   const [targetSel, setTargetSel] = useState("infected-preset");
+  const [genSessionSel, setGenSessionSel] = useState("clean-baseline");
+  const [genBusy, setGenBusy] = useState(false);
+  const scrollContainerRef = useRef(null);
+
+  const preserveScroll = async (fn) => {
+    const el = scrollContainerRef.current;
+    const saved = el ? el.scrollTop : 0;
+    await fn();
+    requestAnimationFrame(() => {
+      if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = saved;
+    });
+  };
 
   const isDark = theme === "dark";
-  const accent = isDark ? "#F59E0B" : "#D97706";
-  const grid = isDark ? "rgba(255,255,255,0.07)" : "rgba(9,9,11,0.08)";
-  const muted = isDark ? "#82828C" : "#52525B";
-  const textPrimary = isDark ? "#F4F4F5" : "#09090B";
+  const accent = isDark ? "#F59E0B" : "#2563EB";
+  const grid = isDark ? "rgba(255,255,255,0.07)" : "rgba(148,163,184,0.28)";
+  const muted = isDark ? "#8A8A95" : "#475569";
+  const textPrimary = isDark ? "#F4F4F5" : "#0F172A";
 
   const throughput = useMemo(() => {
     if (!displayedEvents.length) return null;
@@ -39,10 +68,13 @@ export default function AnalyticsTab({
       { key: "execve", color: "#A78BFA", count: 0 },
       { key: "tcp_v4_connect", color: "#F59E0B", count: 0 },
       { key: "unlinkat", color: "#EF4444", count: 0 },
+      { key: "evasion", color: "#EC4899", count: 0 },
     ];
     const map = new Map(buckets.map((b) => [b.key, b]));
     for (const e of displayedEvents) {
-      const b = map.get(String(e.syscall || "").toLowerCase());
+      const sc = String(e.syscall || "").toLowerCase();
+      const k = ["memfd_create", "execveat", "io_uring_submit_req"].includes(sc) ? "evasion" : sc;
+      const b = map.get(k);
       if (b) b.count += 1;
     }
     const total = buckets.reduce((s, b) => s + b.count, 0);
@@ -74,7 +106,7 @@ export default function AnalyticsTab({
   let donutOffset = 0;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
+    <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
           <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
@@ -102,9 +134,9 @@ export default function AnalyticsTab({
               }}
               className="mono h-[24px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
               style={{
-                background: subtab === t.id ? "var(--bg-row-hover)" : "transparent",
+                background: subtab === t.id ? "var(--accent-soft)" : "transparent",
                 color: subtab === t.id ? "var(--accent)" : "var(--text-muted)",
-                boxShadow: subtab === t.id ? "inset 0 0 0 1px rgba(245,158,11,0.35)" : "none",
+                boxShadow: subtab === t.id ? "inset 0 0 0 1px var(--accent-border)" : "none",
               }}
             >
               {t.label}
@@ -324,10 +356,12 @@ export default function AnalyticsTab({
           <section className="surface-panel p-4 flex flex-wrap items-end justify-between gap-3">
             <div className="flex items-end gap-2.5 flex-wrap">
               <div className="flex flex-col gap-1">
-                <label className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
+                <label htmlFor="aegis-diff-baseline" className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
                   Baseline Session
                 </label>
                 <select
+                  id="aegis-diff-baseline"
+                  name="diff_baseline"
                   value={baselineSel}
                   onChange={(e) => setBaselineSel(e.target.value)}
                   className="cmd-input cmd-select mono min-w-[200px]"
@@ -344,10 +378,12 @@ export default function AnalyticsTab({
                 VS
               </span>
               <div className="flex flex-col gap-1">
-                <label className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
+                <label htmlFor="aegis-diff-target" className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
                   Target Session
                 </label>
                 <select
+                  id="aegis-diff-target"
+                  name="diff_target"
                   value={targetSel}
                   onChange={(e) => setTargetSel(e.target.value)}
                   className="cmd-input cmd-select mono min-w-[200px]"
@@ -409,12 +445,12 @@ export default function AnalyticsTab({
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                 <section className="surface-panel p-4 h-[420px] flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
                         Baseline Reference
                       </div>
-                      <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                        {diffData.baseline.session.command.slice(0, 38)}
+                      <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold truncate" title={diffData.baseline.session.command} style={{ color: "var(--text-primary)" }}>
+                        {diffData.baseline.session.command}
                       </h3>
                     </div>
                     <span className="mono px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-[#10B981] text-[#052E16]">
@@ -437,12 +473,12 @@ export default function AnalyticsTab({
 
                 <section className="surface-panel p-4 h-[420px] flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
                         Anomalous Delta (Target Only)
                       </div>
-                      <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                        {diffData.target.session.command.slice(0, 38)}
+                      <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold truncate" title={diffData.target.session.command} style={{ color: "var(--text-primary)" }}>
+                        {diffData.target.session.command}
                       </h3>
                     </div>
                     <span className="mono px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-[#EF4444] text-white">
@@ -481,6 +517,123 @@ export default function AnalyticsTab({
           )}
         </div>
       )}
+
+      {/* Auto-Generated Least-Privilege Baseline Profile Card */}
+      <section className="surface-panel p-4 flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
+              Least-Privilege Hardening
+            </div>
+            <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Baseline Profile Generator (YAML &amp; Linux Seccomp)
+            </h3>
+          </div>
+          {activeBaseline && (
+            <span
+              className="mono inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold"
+              style={{ background: "var(--sem-emerald-soft)", border: "1px solid rgba(16,185,129,0.4)", color: "var(--sem-emerald)" }}
+            >
+              <Check className="w-3 h-3" />
+              Active: {activeBaseline.profile_name}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-end gap-2.5 flex-wrap">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="aegis-analytics-baseline-session" className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
+              Source Clean Session
+            </label>
+            <select
+              id="aegis-analytics-baseline-session"
+              name="analytics_baseline_session"
+              value={genSessionSel}
+              onChange={(e) => setGenSessionSel(e.target.value)}
+              className="cmd-input cmd-select mono min-w-[240px]"
+            >
+              <option value="clean-baseline">Clean Calculator (Baseline)</option>
+              {sessionsList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.id} · {s.risk_level} ({s.event_count} evts)
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            disabled={genBusy}
+            onClick={() =>
+              preserveScroll(async () => {
+                setGenBusy(true);
+                try {
+                  await onGenerateBaseline(genSessionSel);
+                } finally {
+                  setGenBusy(false);
+                }
+              })
+            }
+            className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11.5px] cursor-pointer disabled:opacity-50"
+          >
+            <ShieldPlus className="w-3.5 h-3.5" />
+            {genBusy ? "Generating…" : "Generate Baseline Profile"}
+          </button>
+        </div>
+
+        <div className="min-h-[42px] flex flex-col justify-center">
+          {generatedProfile ? (
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t" style={{ borderColor: "var(--hairline)" }}>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.paths_count ?? 0} paths
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.binaries_count ?? 0} binaries
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.endpoints_count ?? 0} endpoints
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.syscalls_count ?? 0} seccomp syscalls
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile(`${generatedProfile.profile_name}.yaml`, generatedProfile.baseline_yaml, "text/yaml")}
+                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                  style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+                >
+                  <Download className="w-3 h-3" />
+                  Download YAML
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile(`${generatedProfile.profile_name}-seccomp.json`, JSON.stringify(generatedProfile.seccomp_json, null, 2), "application/json")}
+                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                  style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+                >
+                  <Download className="w-3 h-3" />
+                  Download Seccomp JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => preserveScroll(() => onApplyBaseline(generatedProfile.baseline_yaml))}
+                  className="btn-amber inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[10.5px] cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  Apply as Active Policy
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              Select a benign reference session and generate an allowlist YAML + Linux Seccomp JSON profile.
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

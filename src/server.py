@@ -13,7 +13,8 @@ from typing import Any
 from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_socketio import SocketIO, emit
 
-from src.collector import EventCollector, SCENARIOS, is_ebpf_available
+from src.alerts import WebhookDispatcher
+from src.collector import EventCollector, SCENARIOS, detect_engine, is_ebpf_available
 from src.controller import ProcessController
 from src.db import (
     DEFAULT_DB_PATH,
@@ -22,7 +23,8 @@ from src.db import (
     get_clean_calculator_baseline,
     get_infected_calculator_preset,
 )
-from src.rules import RuleStore
+from src.rules import RuleStore, generate_baseline_profile
+from src.triage import TriageAnalyzer
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
@@ -34,6 +36,10 @@ KERNEL_HOOK_SPECS = [
     ("unlinkat", "tracepoint:syscalls:sys_enter_unlinkat", "tracepoint", "File deletion & burst monitoring"),
     ("fork", "tracepoint:sched:sched_process_fork", "tracepoint", "Dynamic child PID inheritance"),
     ("exit", "tracepoint:sched:sched_process_exit", "tracepoint", "TGID cleanup from tracked_pids"),
+    ("memfd_create", "tracepoint:syscalls:sys_enter_memfd_create", "tracepoint", "Fileless RAM staging (MITRE T1620)"),
+    ("execveat", "tracepoint:syscalls:sys_enter_execveat", "tracepoint", "Fileless FD execution (MITRE T1620)"),
+    ("io_uring_submit_req", "tracepoint:io_uring:io_uring_submit_req", "tracepoint", "Async io_uring evasion (MITRE T1562)"),
+    ("lsm_file_open", "lsm/file_open", "lsm-bpf", "Optional in-kernel -EPERM enforcement (when LSM=bpf)"),
 ]
 
 
@@ -56,32 +62,73 @@ def create_app(
     db = FlightRecorderDB(db_path or DEFAULT_DB_PATH)
     controller = ProcessController()
     rule_store = RuleStore(rules_path=rules_path)
+    webhook_dispatcher = WebhookDispatcher()
+    triage_analyzer = TriageAnalyzer()
 
     ebpf_ok, ebpf_reason = is_ebpf_available()
     force_mock = True if mock_mode is True else (False if mock_mode is False else (not ebpf_ok))
+    active_engine, engine_reason = detect_engine(mock=force_mock)
     active_mode = "mock" if (force_mock or not ebpf_ok) else "ebpf"
     active_mode_reason = (
         "Running in --mock simulation mode"
         if (force_mock and ebpf_ok)
-        else ("Live Linux eBPF kernel mode active" if active_mode == "ebpf" else ebpf_reason)
+        else (engine_reason if active_mode == "ebpf" else ebpf_reason)
     )
 
     state_lock = threading.RLock()
     collectors: dict[str, EventCollector] = {}
     kernel_state: dict[str, Any] = {
+        "engine": active_engine,
+        "lsm_active": False,
+        "filtering_enabled": True,
+        "in_kernel_blocking": False,
+        "events_filtered": 0,
+        "in_kernel_blocks": 0,
         "hook_hits": {key: 0 for key, _, _, _ in KERNEL_HOOK_SPECS},
         "events_processed": 0,
         "dropped_events": 0,
         "recent_ts": deque(maxlen=120),
         "tracked_meta": {},  # pid -> {pid, ppid, comm, event_count, max_severity, session_id}
         "last_session_id": None,
+        "last_event_ids": {},  # (session_id, pid) -> event_id
     }
 
     app.extensions["xray_db"] = db
     app.extensions["xray_controller"] = controller
     app.extensions["xray_collectors"] = collectors
     app.extensions["xray_rule_store"] = rule_store
+    app.extensions["xray_webhook"] = webhook_dispatcher
+    app.extensions["xray_triage"] = triage_analyzer
     app.extensions["xray_mode"] = active_mode
+    app.extensions["xray_engine"] = active_engine
+
+    def _on_kernel_stats(stats: dict[str, Any]) -> None:
+        with state_lock:
+            if "delta_filtered" in stats:
+                kernel_state["events_filtered"] += int(stats["delta_filtered"])
+            elif "events_filtered" in stats:
+                kernel_state["events_filtered"] = int(stats["events_filtered"])
+
+            if "delta_blocks" in stats:
+                kernel_state["in_kernel_blocks"] += int(stats["delta_blocks"])
+            elif "in_kernel_blocks" in stats:
+                kernel_state["in_kernel_blocks"] = int(stats["in_kernel_blocks"])
+
+            if "ringbuf_drops" in stats:
+                kernel_state["dropped_events"] = int(stats["ringbuf_drops"])
+            if "lsm_active" in stats:
+                kernel_state["lsm_active"] = bool(stats["lsm_active"])
+
+            snapshot = {
+                "engine": kernel_state["engine"],
+                "lsm_active": kernel_state["lsm_active"],
+                "filtering_enabled": kernel_state["filtering_enabled"],
+                "in_kernel_blocking": kernel_state["in_kernel_blocking"],
+                "events_filtered": kernel_state["events_filtered"],
+                "in_kernel_blocks": kernel_state["in_kernel_blocks"],
+                "dropped_events": kernel_state["dropped_events"],
+            }
+        socketio.emit("kernel_stats_updated", snapshot)
 
     def _record_kernel_event(session_id: str, event: dict[str, Any]) -> dict[str, int]:
         syscall = str(event.get("syscall", "")).lower()
@@ -96,6 +143,8 @@ def create_app(
                 hits[syscall] += 1
             if syscall == "execve":
                 hits["fork"] += 1
+            if event.get("block_method") == "LSM_EPERM":
+                hits["lsm_file_open"] += 1
             kernel_state["events_processed"] += 1
             kernel_state["recent_ts"].append(time.time())
             kernel_state["last_session_id"] = session_id
@@ -124,8 +173,13 @@ def create_app(
 
     def _on_event(session_id: str, evaluated: dict[str, Any]) -> None:
         stored = db.add_event(session_id, evaluated)
+        with state_lock:
+            if stored.get("id") is not None:
+                kernel_state["last_event_ids"][(session_id, int(stored.get("pid", 0)))] = int(stored["id"])
         summary = db.get_session_summary(session_id)
         hits_snapshot = _record_kernel_event(session_id, stored)
+        if str(stored.get("severity", "")).upper() == "CRITICAL":
+            webhook_dispatcher.dispatch_async(stored, containment="MONITORED")
         socketio.emit(
             "telemetry_event",
             {
@@ -138,6 +192,12 @@ def create_app(
 
     def _on_freeze(session_id: str, evaluated: dict[str, Any]) -> None:
         pid = int(evaluated.get("pid", 0))
+        with state_lock:
+            last_eid = kernel_state["last_event_ids"].get((session_id, pid))
+        alert_evt = {**evaluated, "session_id": session_id}
+        if last_eid is not None and alert_evt.get("id") is None:
+            alert_evt["id"] = last_eid
+        webhook_dispatcher.dispatch_async(alert_evt, containment="PAUSED (SIGSTOP)", force=True)
         socketio.emit(
             "process_state",
             {"session_id": session_id, "pid": pid, "state": "paused", "reason": "auto_freeze"},
@@ -154,6 +214,8 @@ def create_app(
                 "target": evaluated.get("target", ""),
                 "severity": evaluated.get("severity", "CRITICAL"),
                 "rule_matched": evaluated.get("rule_matched", ""),
+                "rule_type": evaluated.get("rule_type", "single"),
+                "matched_steps": evaluated.get("matched_steps", []),
                 "mitre_tag": evaluated.get("mitre_tag", ""),
                 "policy_profile": evaluated.get("policy_profile", ""),
                 "reason": evaluated.get("reason", "Critical policy violation detected"),
@@ -200,6 +262,7 @@ def create_app(
                 "status": "ok",
                 "version": "3.0",
                 "mode": active_mode,
+                "engine": active_engine,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
                 "active_sessions": active_sessions,
@@ -266,6 +329,172 @@ def create_app(
         socketio.emit("rules_updated", {"action": "add", "rule": created})
         return jsonify({"ok": True, "rule": created}), 201
 
+    @app.post("/api/rules/apply-yaml")
+    def api_rules_apply_yaml() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        rule_yaml = str(payload.get("rule_yaml") or "").strip()
+        persist = bool(payload.get("persist", False))
+        if not rule_yaml:
+            return jsonify({"error": "rule_yaml is required"}), 400
+        try:
+            applied = rule_store.apply_rule_yaml(rule_yaml, persist=persist)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+        socketio.emit("rules_updated", {"action": "apply_yaml", "rules": applied})
+        return jsonify({"ok": True, "applied_count": len(applied), "rules": applied}), 201
+
+    # ── REST API: Baseline Profile Generator & Policies ─────────────────────
+    @app.post("/api/sessions/<session_id>/generate-profile")
+    def api_session_generate_profile(session_id: str) -> tuple[Response, int]:
+        if session_id in ("clean-baseline", "clean"):
+            bundle = get_clean_calculator_baseline()
+            session_obj = bundle["session"]
+            events = bundle["events"]
+        elif session_id == "infected-preset":
+            bundle = get_infected_calculator_preset()
+            session_obj = bundle["session"]
+            events = bundle["events"]
+        else:
+            session_obj = db.get_session(session_id)
+            if not session_obj:
+                return jsonify({"error": "Session not found"}), 404
+            events = db.get_events(session_id)
+
+        generated = generate_baseline_profile(session_obj, events)
+        return jsonify({"ok": True, "session_id": session_id, **generated}), 200
+
+    @app.get("/api/policies/baseline")
+    def api_policies_get_baseline() -> Response:
+        return jsonify({"ok": True, "active_baseline": rule_store.get_active_baseline()})
+
+    @app.post("/api/policies/apply-baseline")
+    def api_policies_apply_baseline() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        baseline_yaml = str(payload.get("baseline_yaml") or "").strip()
+        activate = bool(payload.get("activate", True))
+        if not baseline_yaml:
+            return jsonify({"error": "baseline_yaml is required"}), 400
+        try:
+            applied = rule_store.apply_baseline_yaml(baseline_yaml, activate=activate)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+        socketio.emit("rules_updated", {"action": "baseline_applied", "baseline": applied})
+        return jsonify({"ok": True, "profile_name": applied["profile_name"], "active_baseline": applied}), 200
+
+    # ── REST API: Real-Time Webhook Alerts (Discord / Slack) ────────────────
+    @app.get("/api/settings/webhook")
+    def api_webhook_get() -> Response:
+        return jsonify({"ok": True, "webhook": webhook_dispatcher.get_status()})
+
+    @app.post("/api/settings/webhook")
+    def api_webhook_set() -> Response:
+        payload = request.get_json(silent=True) or {}
+        url = payload.get("url") if "url" in payload else None
+        enabled = payload.get("enabled") if "enabled" in payload else None
+        dashboard_url = payload.get("dashboard_url") if "dashboard_url" in payload else None
+        cooldown = payload.get("cooldown_seconds") if "cooldown_seconds" in payload else None
+        status = webhook_dispatcher.configure(
+            url=str(url) if url is not None else None,
+            enabled=bool(enabled) if enabled is not None else None,
+            dashboard_url=str(dashboard_url) if dashboard_url is not None else None,
+            cooldown_seconds=float(cooldown) if cooldown is not None else None,
+        )
+        return jsonify({"ok": True, "webhook": status})
+
+    @app.post("/api/settings/webhook/test")
+    def api_webhook_test() -> tuple[Response, int]:
+        with state_lock:
+            last_sid = kernel_state.get("last_session_id")
+        sample_sid = str(last_sid) if last_sid else None
+        sample_eid = None
+        sample_pid = None
+        if sample_sid:
+            evts = db.get_events(sample_sid)
+            if evts:
+                best = next((e for e in reversed(evts) if e.get("severity") == "CRITICAL"), evts[-1])
+                sample_eid = best.get("id")
+                sample_pid = best.get("pid")
+        result = webhook_dispatcher.send_test_alert(session_id=sample_sid, event_id=sample_eid, pid=sample_pid)
+        return jsonify(result), 200
+
+    # ── REST API: AI Forensic Triage & Heuristic Fallback ───────────────────
+    @app.post("/api/triage")
+    def api_triage() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        session_id = str(payload.get("session_id") or "").strip()
+        event_id_raw = payload.get("event_id")
+        pid_raw = payload.get("pid")
+
+        events: list[dict[str, Any]] = []
+        if session_id:
+            if session_id == "clean-baseline":
+                events = get_clean_calculator_baseline()["events"]
+            elif session_id == "infected-preset":
+                events = get_infected_calculator_preset()["events"]
+            else:
+                if not db.get_session(session_id):
+                    return jsonify({"error": f"Session '{session_id}' not found"}), 404
+                events = db.get_events(session_id)
+        else:
+            with state_lock:
+                last_sid = kernel_state.get("last_session_id")
+            if last_sid:
+                events = db.get_events(str(last_sid))
+
+        target_event: dict[str, Any] | None = None
+        if event_id_raw not in (None, ""):
+            try:
+                eid = int(event_id_raw)
+                target_event = next((e for e in events if int(e.get("id", -1)) == eid), None)
+            except (TypeError, ValueError):
+                pass
+        if target_event is None and pid_raw not in (None, ""):
+            try:
+                pnum = int(pid_raw)
+                pid_evts = [e for e in events if int(e.get("pid", -1)) == pnum]
+                if pid_evts:
+                    target_event = next((e for e in reversed(pid_evts) if e.get("severity") == "CRITICAL"), pid_evts[-1])
+            except (TypeError, ValueError):
+                pass
+        if target_event is None and events:
+            target_event = next((e for e in reversed(events) if e.get("severity") == "CRITICAL"), events[-1])
+        if target_event is None and isinstance(payload.get("event"), dict):
+            target_event = payload["event"]
+        if target_event is None:
+            return jsonify({"error": "No matching event found for triage analysis"}), 404
+
+        pid = int(target_event.get("pid", 0))
+        pcb = controller.inspect_process_internals(pid, events=events, mode=active_mode) if pid > 0 else {}
+
+        # Build human-readable process lineage chain
+        proc_info: dict[int, tuple[int, str]] = {}
+        for e in events:
+            ep = int(e.get("pid", 0))
+            if ep:
+                proc_info[ep] = (int(e.get("ppid", 0)), str(e.get("comm") or f"pid-{ep}"))
+        chain: list[str] = []
+        seen_pids: set[int] = set()
+        cur = pid
+        while cur and cur not in seen_pids and len(chain) < 6:
+            seen_pids.add(cur)
+            if cur in proc_info:
+                pp, cm = proc_info[cur]
+                chain.insert(0, f"PID {cur} ({cm})")
+                cur = pp
+            else:
+                chain.insert(0, f"PID {cur} (host)")
+                break
+
+        idx = next((i for i, e in enumerate(events) if e.get("id") == target_event.get("id")), len(events) - 1)
+        surrounding = events[max(0, idx - 6): min(len(events), idx + 4)]
+        result = triage_analyzer.analyze(
+            event=target_event,
+            surrounding_events=surrounding,
+            process_tree=chain,
+            pcb=pcb,
+        )
+        return jsonify({**result, "event_id": target_event.get("id"), "pid": pid}), 200
+
     # ── REST API: eBPF Kernel Inspector ─────────────────────────────────────
     @app.get("/api/kernel/status")
     def api_kernel_status() -> Response:
@@ -273,6 +502,11 @@ def create_app(
         with state_lock:
             hits = dict(kernel_state["hook_hits"])
             events_processed = int(kernel_state["events_processed"])
+            events_filtered = int(kernel_state["events_filtered"])
+            in_kernel_blocks = int(kernel_state["in_kernel_blocks"])
+            filtering_enabled = bool(kernel_state["filtering_enabled"])
+            in_kernel_blocking = bool(kernel_state["in_kernel_blocking"])
+            lsm_active = bool(kernel_state["lsm_active"])
             dropped_events = int(kernel_state["dropped_events"])
             recent = [t for t in kernel_state["recent_ts"] if now - t <= 5.0]
             rate_5s = len(recent) / 5.0
@@ -288,21 +522,31 @@ def create_app(
                 )
             active_session_count = len(collectors)
 
-        hooks = [
-            {
+        hooks = []
+        for key, hook_name, hook_type, desc in KERNEL_HOOK_SPECS:
+            if key == "lsm_file_open":
+                st = "ATTACHED" if lsm_active else ("SIMULATED" if active_mode == "mock" else "DISABLED (NO LSM=BPF)")
+            else:
+                st = "ATTACHED" if active_mode == "ebpf" else "SIMULATED"
+            hooks.append({
                 "key": key,
                 "hook": hook_name,
                 "type": hook_type,
-                "status": "ATTACHED" if active_mode == "ebpf" else "SIMULATED",
+                "status": st,
                 "hits": hits.get(key, 0),
                 "description": desc,
-            }
-            for key, hook_name, hook_type, desc in KERNEL_HOOK_SPECS
-        ]
+            })
 
+        rb_type = "BPF_PERF_OUTPUT(events)" if active_engine == "bcc" else "BPF_MAP_TYPE_RINGBUF(rb)"
         return jsonify(
             {
                 "mode": active_mode,
+                "engine": active_engine,
+                "lsm_active": lsm_active,
+                "filtering_enabled": filtering_enabled,
+                "in_kernel_blocking": in_kernel_blocking,
+                "events_filtered": events_filtered,
+                "in_kernel_blocks": in_kernel_blocks,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
                 "host_os": f"{platform.system()} {platform.release()}",
@@ -311,17 +555,68 @@ def create_app(
                 "hooks": hooks,
                 "tracked_pids": tracked_snapshot,
                 "ring_buffer": {
-                    "type": "BPF_PERF_OUTPUT(events)",
-                    "scratch_map": "BPF_PERCPU_ARRAY(event_scratch, struct event_t, 1)",
+                    "type": rb_type,
+                    "scratch_map": "BPF_PERCPU_ARRAY(kernel_stats / path_scratch)",
                     "max_tracked_pids": 4096,
                     "tracked_count": len(tracked_snapshot),
                     "events_processed": events_processed,
+                    "events_filtered": events_filtered,
+                    "in_kernel_blocks": in_kernel_blocks,
                     "events_per_sec": round(rate_5s, 2),
                     "utilization_pct": util_pct,
                     "dropped_events": dropped_events,
                 },
             }
         )
+
+    @app.post("/api/kernel/config")
+    def api_kernel_config() -> tuple[Response, int]:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not any(
+            k in payload for k in ("filtering_enabled", "in_kernel_blocking", "ignore_pid")
+        ):
+            return jsonify({"error": "Provide filtering_enabled, in_kernel_blocking, or ignore_pid"}), 400
+
+        flt_opt: bool | None = None
+        blk_opt: bool | None = None
+        ign_opt: int | None = None
+        if "filtering_enabled" in payload:
+            flt_opt = bool(payload["filtering_enabled"])
+        if "in_kernel_blocking" in payload:
+            blk_opt = bool(payload["in_kernel_blocking"])
+        if "ignore_pid" in payload and payload["ignore_pid"] not in (None, ""):
+            try:
+                ign_opt = int(payload["ignore_pid"])
+                if ign_opt <= 0:
+                    return jsonify({"error": "ignore_pid must be a positive integer"}), 400
+            except (TypeError, ValueError):
+                return jsonify({"error": "ignore_pid must be an integer"}), 400
+
+        with state_lock:
+            if flt_opt is not None:
+                kernel_state["filtering_enabled"] = flt_opt
+            if blk_opt is not None:
+                kernel_state["in_kernel_blocking"] = blk_opt
+            active_cols = list(collectors.values())
+            resp_body = {
+                "ok": True,
+                "engine": kernel_state["engine"],
+                "lsm_active": kernel_state["lsm_active"],
+                "filtering_enabled": kernel_state["filtering_enabled"],
+                "in_kernel_blocking": kernel_state["in_kernel_blocking"],
+                "events_filtered": kernel_state["events_filtered"],
+                "in_kernel_blocks": kernel_state["in_kernel_blocks"],
+            }
+
+        for col in active_cols:
+            col.update_kernel_config(
+                filtering_enabled=flt_opt,
+                in_kernel_blocking=blk_opt,
+                ignore_pid=ign_opt,
+            )
+
+        socketio.emit("kernel_config_updated", resp_body)
+        return jsonify(resp_body), 200
 
     # ── REST API: Sessions & Controls ───────────────────────────────────────
     @app.post("/api/session/start")
@@ -379,6 +674,10 @@ def create_app(
         )
         session_id = session["id"]
 
+        with state_lock:
+            flt_now = bool(kernel_state["filtering_enabled"])
+            blk_now = bool(kernel_state["in_kernel_blocking"])
+
         collector = EventCollector(
             session_id=session_id,
             command=command or None,
@@ -388,8 +687,11 @@ def create_app(
             on_event=_on_event,
             on_freeze=_on_freeze,
             on_complete=_on_complete,
+            on_kernel_stats=_on_kernel_stats,
             mock=(active_mode == "mock"),
             auto_freeze=auto_freeze,
+            filtering_enabled=flt_now,
+            in_kernel_blocking=blk_now,
             demo=demo,
             scenario=scenario,
             step_delay=delay_val,
@@ -573,6 +875,7 @@ def create_app(
             {
                 "version": "3.0",
                 "mode": active_mode,
+                "engine": active_engine,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
                 "profiles": descriptions,

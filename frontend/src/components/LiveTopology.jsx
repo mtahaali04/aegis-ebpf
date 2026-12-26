@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Pause, Play, Radar, Square } from "lucide-react";
 import { cubicPoint, eventResourceId, parentDirOf } from "../lib/telemetry";
 
@@ -81,6 +81,7 @@ function LiveTopology({
   onClickEmptyCanvas,
 }) {
   const isDark = theme === "dark";
+  const canvasRef = useRef(null);
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const didDragRef = useRef(false);
@@ -208,7 +209,7 @@ function LiveTopology({
 
     const rank = { CRITICAL: 2, WARNING: 1, INFO: 0 };
     resources.sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0));
-    const visibleResources = resources.slice(0, 6);
+    const visibleResources = resources.slice(0, 7);
     // Group visible resources vertically by their owning process DFS row to minimize edge crossings
     visibleResources.sort((a, b) => {
       const ra = procRowIndex.get(a.fromPid) ?? 999;
@@ -230,15 +231,16 @@ function LiveTopology({
     }
 
     const hubW = 128;
-    const hubH = 64;
-    const procW = 196;
-    const procH = 64;
+    const hubH = 60;
+    const procW = 192;
+    const procH = 58;
     const resW = 216;
-    const resH = 44;
-    const indentStep = 26;
-    const baseProcX = hubW + 76;
+    const resH = 42;
+    const indentStep = 24;
+    const baseProcX = hubW + 64;
     const totalRows = Math.max(procs.length, visibleResources.length, 2);
-    const canvasH = Math.max(260, totalRows * 86);
+    const rowStep = totalRows >= 6 ? 62 : 76;
+    const canvasH = Math.max(240, totalRows * rowStep);
 
     const coords = new Map();
     coords.set(hubId, { x: 0, y: canvasH / 2 - hubH / 2, w: hubW, h: hubH });
@@ -250,15 +252,31 @@ function LiveTopology({
       coords.set(p.id, { x: px, y: i * slot + (slot - procH) / 2, w: procW, h: procH });
     });
 
-    const clearGutterX = maxProcRight + 22;
-    const resX = clearGutterX + 92;
+    const clearGutterX = maxProcRight + 20;
+    const resX = clearGutterX + 76;
     visibleResources.forEach((r, i) => {
       const slot = canvasH / Math.max(1, visibleResources.length);
       coords.set(r.id, { x: resX, y: i * slot + (slot - resH) / 2, w: resW, h: resH });
     });
 
-    const contentW = visibleResources.length ? resX + resW : maxProcRight;
-    const baseVB = { x: -24, y: -30, w: contentW + 48, h: canvasH + 60 };
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const rect of coords.values()) {
+      minX = Math.min(minX, rect.x);
+      minY = Math.min(minY, rect.y);
+      maxX = Math.max(maxX, rect.x + rect.w);
+      maxY = Math.max(maxY, rect.y + rect.h);
+    }
+    const padX = 22;
+    const padY = 18;
+    const baseVB = {
+      x: minX - padX,
+      y: minY - padY,
+      w: (maxX - minX) + padX * 2,
+      h: (maxY - minY) + padY * 2,
+    };
 
     return { hubId, procs, visibleResources, edges, coords, baseVB, clearGutterX };
   }, [displayedEvents]);
@@ -358,12 +376,19 @@ function LiveTopology({
     return map;
   }, [graph, processStates]);
 
-  const handleWheel = (e) => {
-    if (!graph) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoom((z) => Math.min(2.8, Math.max(0.6, z * factor)));
-  };
+  const hasGraph = Boolean(graph);
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      if (!hasGraph) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      setZoom((z) => Math.min(2.8, Math.max(0.6, z * factor)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasGraph]);
 
   const handlePointerDown = (e) => {
     if (e.button !== 0 || !graph || e.target.closest("[data-topo-reset]")) return;
@@ -395,14 +420,14 @@ function LiveTopology({
     if (didDragRef.current) setTimeout(() => { didDragRef.current = false; }, 0);
   };
 
-  const textPrimary = isDark ? "#F4F4F5" : "#09090B";
-  const textMuted = isDark ? "#82828C" : "#52525B";
-  const divider = isDark ? "rgba(255,255,255,0.12)" : "rgba(9,9,11,0.14)";
-  const nodeStrokeBase = isDark ? "rgba(255,255,255,0.14)" : "rgba(9,9,11,0.18)";
+  const textPrimary = isDark ? "#F4F4F5" : "#0F172A";
+  const textMuted = isDark ? "#8A8A95" : "#334155";
+  const divider = isDark ? "rgba(255,255,255,0.12)" : "rgba(148,163,184,0.36)";
+  const nodeStrokeBase = isDark ? "rgba(255,255,255,0.15)" : "rgba(100,116,139,0.45)";
   const glassFill = isDark ? "url(#glassNodeDark)" : "url(#glassNodeLight)";
-  const hubFill = isDark ? "url(#glassHubDark)" : "url(#glassNodeLight)";
-  const hubStroke = isDark ? "#F59E0B" : "#D97706";
-  const hubSheen = isDark ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.92)";
+  const hubFill = isDark ? "url(#glassHubDark)" : "url(#glassHubLight)";
+  const hubStroke = isDark ? "#F59E0B" : "#2563EB";
+  const hubSheen = isDark ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.95)";
 
   const stColor = pcbData?.state_code === "T"
     ? "var(--sem-amber)"
@@ -482,8 +507,8 @@ function LiveTopology({
 
       {/* Dot-Matrix Radar Canvas + Interactive Animated SVG */}
       <div
-        className={`topology-well flex-1 min-h-0 overflow-hidden flex items-center justify-center p-3 ${isPanning ? "panning" : ""}`}
-        onWheel={handleWheel}
+        ref={canvasRef}
+        className={`topology-well flex-1 min-h-0 overflow-hidden flex items-center justify-center p-2.5 ${isPanning ? "panning" : ""}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -550,8 +575,12 @@ function LiveTopology({
                 <stop offset="100%" stopColor="rgba(18,19,22,0.98)" />
               </linearGradient>
               <linearGradient id="glassNodeLight" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="rgba(255,255,255,0.99)" />
-                <stop offset="100%" stopColor="rgba(244,245,247,0.97)" />
+                <stop offset="0%" stopColor="rgba(255,255,255,0.98)" />
+                <stop offset="100%" stopColor="rgba(240,249,255,0.94)" />
+              </linearGradient>
+              <linearGradient id="glassHubLight" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="rgba(239,246,255,0.98)" />
+                <stop offset="100%" stopColor="rgba(237,233,254,0.95)" />
               </linearGradient>
               <filter id="glowAmber" x="-40%" y="-40%" width="180%" height="180%">
                 <feGaussianBlur stdDeviation="2.5" result="blur" />
@@ -566,13 +595,13 @@ function LiveTopology({
                 <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
               </filter>
               <filter id="nodeGlowAmber" x="-30%" y="-40%" width="160%" height="190%">
-                <feDropShadow dx="0" dy="3" stdDeviation="6" floodColor="#F59E0B" floodOpacity="0.24" />
+                <feDropShadow dx="0" dy="3" stdDeviation="6" floodColor={isDark ? "#F59E0B" : "#2563EB"} floodOpacity={isDark ? "0.24" : "0.18"} />
               </filter>
               <filter id="nodeGlowEmerald" x="-30%" y="-40%" width="160%" height="190%">
-                <feDropShadow dx="0" dy="3" stdDeviation="5" floodColor="#10B981" floodOpacity="0.18" />
+                <feDropShadow dx="0" dy="3" stdDeviation="5" floodColor="#10B981" floodOpacity={isDark ? "0.18" : "0.12"} />
               </filter>
               <filter id="nodeGlowCrimson" x="-30%" y="-40%" width="160%" height="190%">
-                <feDropShadow dx="0" dy="3" stdDeviation="6" floodColor="#EF4444" floodOpacity="0.28" />
+                <feDropShadow dx="0" dy="3" stdDeviation="6" floodColor="#EF4444" floodOpacity={isDark ? "0.28" : "0.15"} />
               </filter>
             </defs>
 
@@ -689,8 +718,8 @@ function LiveTopology({
                   <text x="27" y="28" fill={textPrimary} fontFamily="Inter, sans-serif" fontSize="11.5" fontWeight="700">
                     eBPF Hub
                   </text>
-                  <text x="16" y="46" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="9.5">
-                    6 kernel hooks
+                  <text x="16" y="44" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="9.5">
+                    10 kernel hooks
                   </text>
                 </g>
               );
@@ -729,19 +758,19 @@ function LiveTopology({
                   <title>{`Click to inspect PID ${p.pid} (/proc PCB) & filter Event Stream`}</title>
                   <rect className="node-box" width={c.w} height={c.h} rx="9" fill={glassFill} stroke={borderCol} strokeWidth="1.2" />
                   <line x1="10" y1="1.2" x2={c.w - 10} y2="1.2" stroke={`rgba(255,255,255,${isDark ? "0.14" : "0"})`} strokeWidth="1" />
-                  <circle cx="14" cy="22" r="3.8" fill={sColor} filter={`url(#${glow})`} />
-                  <text x="24" y="26" fill={textPrimary} fontFamily="JetBrains Mono, monospace" fontSize="11.5" fontWeight="600">
+                  <circle cx="14" cy="20" r="3.6" fill={sColor} filter={`url(#${glow})`} />
+                  <text x="24" y="24" fill={textPrimary} fontFamily="JetBrains Mono, monospace" fontSize="11.5" fontWeight="600">
                     {p.comm.slice(0, 11)}
                   </text>
-                  <rect x="126" y="12" width="58" height="19" rx="4" fill={sBg} stroke={sColor} strokeWidth="0.85" />
-                  <text x="155" y="24.5" textAnchor="middle" fill={sColor} fontFamily="JetBrains Mono, monospace" fontSize="8" fontWeight="700" letterSpacing="0.05em">
+                  <rect x="122" y="10" width="58" height="19" rx="4" fill={sBg} stroke={sColor} strokeWidth="0.9" />
+                  <text x="151" y="22.5" textAnchor="middle" fill={isDark ? sColor : (pState === "killed" ? "#B91C1C" : pState === "paused" ? "#B45309" : "#047857")} fontFamily="JetBrains Mono, monospace" fontSize="8" fontWeight="700" letterSpacing="0.05em">
                     {pState.toUpperCase()}
                   </text>
-                  <line x1="12" y1="38" x2={c.w - 12} y2="38" stroke={divider} strokeWidth="1" />
-                  <text x="12" y="53" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="10">
+                  <line x1="12" y1="35" x2={c.w - 12} y2="35" stroke={divider} strokeWidth="1" />
+                  <text x="12" y="49" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="10">
                     PID {p.pid}
                   </text>
-                  <text x={c.w - 12} y="53" textAnchor="end" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="10">
+                  <text x={c.w - 12} y="49" textAnchor="end" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="10">
                     {p.count} evts
                   </text>
                 </g>
@@ -751,7 +780,8 @@ function LiveTopology({
             {/* Resource Nodes (FILE / DIR BURST / SOCKET) */}
             {graph.visibleResources.map((r) => {
               const c = graph.coords.get(r.id);
-              const col = r.kind === "net" ? "#F59E0B" : "#EF4444";
+              const col = r.kind === "net" ? (isDark ? "#F59E0B" : "#2563EB") : "#DC2626";
+              const tagCol = r.kind === "net" ? (isDark ? "#F59E0B" : "#1D4ED8") : (isDark ? "#EF4444" : "#B91C1C");
               const ambient = r.kind === "net" ? "nodeGlowAmber" : "nodeGlowCrimson";
               const tag = r.kind === "net" ? "SOCKET" : r.badgeCount ? "DIR BURST" : "FILE";
               const shortLbl = r.label.length > 26 ? `…${r.label.slice(-25)}` : r.label;
@@ -773,20 +803,20 @@ function LiveTopology({
                   }}
                 >
                   <title>{`${r.tooltip} · Click to filter Event Stream`}</title>
-                  <rect className="node-box" width={c.w} height={c.h} rx="8" fill={glassFill} stroke={col} strokeOpacity="0.74" strokeWidth="1.15" />
-                  <line x1="9" y1="1.2" x2={c.w - 9} y2="1.2" stroke={`rgba(255,255,255,${isDark ? "0.1" : "0"})`} strokeWidth="1" />
-                  <text x="10" y="17" fill={col} fontFamily="JetBrains Mono, monospace" fontSize="8.2" fontWeight="700" letterSpacing="0.06em">
+                  <rect className="node-box" width={c.w} height={c.h} rx="8" fill={glassFill} stroke={col} strokeOpacity={isDark ? "0.74" : "0.62"} strokeWidth="1.2" />
+                  <line x1="9" y1="1.2" x2={c.w - 9} y2="1.2" stroke={`rgba(255,255,255,${isDark ? "0.1" : "0.85"})`} strokeWidth="1" />
+                  <text x="10" y="16" fill={tagCol} fontFamily="JetBrains Mono, monospace" fontSize="8.2" fontWeight="700" letterSpacing="0.06em">
                     {tag}
                   </text>
                   {r.badgeCount && (
                     <>
-                      <rect x={c.w - 60} y="6" width="52" height="15" rx="4" fill={col} />
-                      <text x={c.w - 34} y="16.5" textAnchor="middle" fill="#FFFFFF" fontFamily="JetBrains Mono, monospace" fontSize="7.5" fontWeight="700">
+                      <rect x={c.w - 60} y="5" width="52" height="15" rx="4" fill={col} />
+                      <text x={c.w - 34} y="15.5" textAnchor="middle" fill="#FFFFFF" fontFamily="JetBrains Mono, monospace" fontSize="7.5" fontWeight="700">
                         {r.badgeCount}
                       </text>
                     </>
                   )}
-                  <text x="10" y="33" fill={textPrimary} fontFamily="JetBrains Mono, monospace" fontSize="9.5">
+                  <text x="10" y="32" fill={textPrimary} fontFamily="JetBrains Mono, monospace" fontSize="9.5" fontWeight={isDark ? "400" : "500"}>
                     {shortLbl}
                   </text>
                 </g>
@@ -811,7 +841,7 @@ function LiveTopology({
 
       {/* Balanced Flush Bottom /proc PCB & FD Inspector */}
       <div
-        className="flex-none min-h-[120px] px-3.5 py-3 flex flex-col justify-center gap-2 border-t"
+        className="flex-none min-h-[168px] max-h-[216px] px-3.5 py-2.5 flex flex-col justify-center gap-2 border-t overflow-hidden"
         style={{
           background: "var(--bg-inspector)",
           borderColor: "var(--hairline-strong)",
@@ -819,7 +849,7 @@ function LiveTopology({
         }}
       >
         {!pcbData ? (
-          <div className="flex flex-col justify-center gap-1 min-h-[82px] text-[12px]" style={{ color: "var(--text-muted)" }}>
+          <div className="flex flex-col justify-center gap-1 min-h-[100px] text-[12px]" style={{ color: "var(--text-muted)" }}>
             <span className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
               /proc PCB &amp; FD Inspector
             </span>
@@ -844,13 +874,13 @@ function LiveTopology({
                   <span className="text-[9.5px] font-bold uppercase tracking-[0.09em]" style={{ color: "var(--text-muted)" }}>
                     {s.k}
                   </span>
-                  <span className="mono text-[12.5px] font-semibold truncate" style={{ color: s.color || "var(--text-primary)" }}>
+                  <span className="mono text-[12px] font-semibold truncate" style={{ color: s.color || "var(--text-primary)" }}>
                     {s.v}
                   </span>
                 </div>
               ))}
             </div>
-            <div className="flex gap-1.5 flex-wrap max-h-[30px] overflow-y-auto">
+            <div className="flex gap-1.5 flex-wrap max-h-[48px] overflow-y-auto">
               {(pcbData.fds || []).slice(0, 8).map((fd) => (
                 <span
                   key={`${fd.fd}-${fd.target}`}
