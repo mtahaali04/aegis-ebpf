@@ -14,6 +14,7 @@
 
 | Analytics & Session Diff (Clean vs. Infected) | eBPF Kernel Inspector |
 | :---: | :---: |
+| ![AEGIS Analytics & Session Diff](docs/screenshots/analytics-session-diff.png) | ![AEGIS eBPF Kernel Inspector](docs/screenshots/ebpf-kernel-inspector.png) |
 | ![AEGIS Analytics & Session Diff](docs/screenshots/analytics-diff.png) | ![AEGIS eBPF Kernel Inspector](docs/screenshots/kernel-inspector.png) |
 
 ---

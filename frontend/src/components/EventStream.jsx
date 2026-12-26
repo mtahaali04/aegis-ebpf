@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { Activity, Search, X } from "lucide-react";
+import { Activity, Search, Sparkles, X } from "lucide-react";
 import { BLAST_ZONES, STAGE_NAMES, buildExecutionChain, formatTime } from "../lib/telemetry";
 
 const FILTER_PILLS = [
@@ -46,6 +46,7 @@ function EventStream({
   replayIndex,
   userPinnedEvent,
   profile,
+  onAnalyzeThreat,
 }) {
   const scrollRef = useRef(null);
 
@@ -329,6 +330,18 @@ function EventStream({
                     {evt.syscall}
                   </span>
                   <span className="mono truncate text-[11px]" title={evt.target || ""} style={{ color: "var(--text-secondary)" }}>
+                    {evt.rule_type === "stateful" && (
+                      <span
+                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
+                        style={{
+                          background: "var(--sem-crimson-soft)",
+                          border: "1px solid rgba(239,68,68,0.45)",
+                          color: "var(--crit-text)",
+                        }}
+                      >
+                        STATEFUL CHAIN
+                      </span>
+                    )}
                     {evt.target || ""}
                   </span>
                 </div>
@@ -356,15 +369,26 @@ function EventStream({
           </div>
         ) : (
           <>
-            <div
-              className="mono px-2.5 py-1.5 rounded text-[12px] font-medium overflow-x-auto whitespace-nowrap"
-              style={{
-                background: "var(--bg-well)",
-                border: "1px solid var(--hairline-strong)",
-                color: "var(--text-primary)",
-              }}
-            >
-              {selectedEvent.raw_call || `${selectedEvent.syscall}("${selectedEvent.target || ""}")`}
+            <div className="flex items-center gap-2">
+              <div
+                className="mono flex-1 min-w-0 px-2.5 py-1.5 rounded text-[12px] font-medium overflow-x-auto whitespace-nowrap"
+                style={{
+                  background: "var(--bg-well)",
+                  border: "1px solid var(--hairline-strong)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                {selectedEvent.raw_call || `${selectedEvent.syscall}("${selectedEvent.target || ""}")`}
+              </div>
+              <button
+                type="button"
+                onClick={() => onAnalyzeThreat?.({ eventId: selectedEvent.id, pid: selectedEvent.pid, event: selectedEvent })}
+                className="btn-amber inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                title="Run AI / Heuristic Threat Triage and author a blocking rule"
+              >
+                <Sparkles className="w-3 h-3" />
+                Analyze Threat
+              </button>
             </div>
             <div className="grid grid-cols-2 gap-1.5 text-[11.5px]">
               <div
@@ -430,6 +454,24 @@ function EventStream({
                   {selectedEvent.reason || "—"} · {selectedEvent.risk_score ?? 0}/100
                 </span>
               </div>
+              {selectedEvent.rule_type === "stateful" && selectedEvent.matched_steps?.length > 0 && (
+                <div
+                  className="col-span-2 flex flex-col gap-1 px-2.5 py-1.5 rounded"
+                  style={{ background: "rgba(239,68,68,0.06)", border: "1px solid rgba(239,68,68,0.32)" }}
+                >
+                  <span className="mono text-[9.5px] font-bold uppercase tracking-[0.09em]" style={{ color: "var(--crit-text)" }}>
+                    Stateful Chain Sequence ({selectedEvent.matched_steps.length} steps)
+                  </span>
+                  <div className="flex flex-col gap-0.5 max-h-[64px] overflow-y-auto">
+                    {selectedEvent.matched_steps.map((st, idx) => (
+                      <div key={idx} className="mono text-[10px] truncate" style={{ color: "var(--text-secondary)" }}>
+                        <span style={{ color: "var(--accent)", fontWeight: 700 }}>#{st.step || idx + 1}</span>{" "}
+                        [{formatTime(st.timestamp)}] PID {st.pid} ({st.comm}) {st.syscall} → {st.target}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </>
         )}

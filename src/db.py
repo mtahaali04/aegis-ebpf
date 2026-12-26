@@ -388,6 +388,14 @@ class FlightRecorderDB:
             details["_raw_call"] = str(event.get("raw_call") or "")
         if event.get("policy_profile") is not None:
             details["_policy_profile"] = str(event.get("policy_profile") or "")
+        if event.get("rule_type") is not None:
+            details["_rule_type"] = str(event.get("rule_type") or "single")
+        if event.get("matched_steps") is not None:
+            details["_matched_steps"] = list(event.get("matched_steps") or [])
+        if event.get("stateful_rule_id") is not None:
+            details["_stateful_rule_id"] = str(event.get("stateful_rule_id") or "")
+        if event.get("stateful_rule_name") is not None:
+            details["_stateful_rule_name"] = str(event.get("stateful_rule_name") or "")
         details_json = json.dumps(details)
         severity = str(event.get("severity", "INFO")).upper()
 
@@ -434,6 +442,10 @@ class FlightRecorderDB:
                 "mitre_tag": str(event.get("mitre_tag") or details.get("_mitre_tag", "")),
                 "raw_call": str(event.get("raw_call") or details.get("_raw_call", "")),
                 "policy_profile": str(event.get("policy_profile") or details.get("_policy_profile", "")),
+                "rule_type": str(event.get("rule_type") or details.get("_rule_type", "single")),
+                "matched_steps": list(event.get("matched_steps") or details.get("_matched_steps") or []),
+                "stateful_rule_id": str(event.get("stateful_rule_id") or details.get("_stateful_rule_id", "")),
+                "stateful_rule_name": str(event.get("stateful_rule_name") or details.get("_stateful_rule_name", "")),
             }
         )
         return stored
@@ -455,6 +467,10 @@ class FlightRecorderDB:
         data["mitre_tag"] = str(parsed.pop("_mitre_tag", "") or "")
         data["raw_call"] = str(parsed.pop("_raw_call", "") or "")
         data["policy_profile"] = str(parsed.pop("_policy_profile", "") or "")
+        data["rule_type"] = str(parsed.pop("_rule_type", "single") or "single")
+        data["matched_steps"] = list(parsed.pop("_matched_steps", None) or [])
+        data["stateful_rule_id"] = str(parsed.pop("_stateful_rule_id", "") or "")
+        data["stateful_rule_name"] = str(parsed.pop("_stateful_rule_name", "") or "")
         data["details"] = parsed
         return data
 

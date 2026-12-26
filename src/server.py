@@ -13,6 +13,7 @@ from typing import Any
 from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_socketio import SocketIO, emit
 
+from src.alerts import WebhookDispatcher
 from src.collector import EventCollector, SCENARIOS, is_ebpf_available
 from src.controller import ProcessController
 from src.db import (
@@ -22,7 +23,8 @@ from src.db import (
     get_clean_calculator_baseline,
     get_infected_calculator_preset,
 )
-from src.rules import RuleStore
+from src.rules import RuleStore, generate_baseline_profile
+from src.triage import TriageAnalyzer
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
@@ -56,6 +58,8 @@ def create_app(
     db = FlightRecorderDB(db_path or DEFAULT_DB_PATH)
     controller = ProcessController()
     rule_store = RuleStore(rules_path=rules_path)
+    webhook_dispatcher = WebhookDispatcher()
+    triage_analyzer = TriageAnalyzer()
 
     ebpf_ok, ebpf_reason = is_ebpf_available()
     force_mock = True if mock_mode is True else (False if mock_mode is False else (not ebpf_ok))
@@ -81,6 +85,8 @@ def create_app(
     app.extensions["xray_controller"] = controller
     app.extensions["xray_collectors"] = collectors
     app.extensions["xray_rule_store"] = rule_store
+    app.extensions["xray_webhook"] = webhook_dispatcher
+    app.extensions["xray_triage"] = triage_analyzer
     app.extensions["xray_mode"] = active_mode
 
     def _record_kernel_event(session_id: str, event: dict[str, Any]) -> dict[str, int]:
@@ -126,6 +132,8 @@ def create_app(
         stored = db.add_event(session_id, evaluated)
         summary = db.get_session_summary(session_id)
         hits_snapshot = _record_kernel_event(session_id, stored)
+        if str(stored.get("severity", "")).upper() == "CRITICAL":
+            webhook_dispatcher.dispatch_async(stored, containment="MONITORED")
         socketio.emit(
             "telemetry_event",
             {
@@ -138,6 +146,7 @@ def create_app(
 
     def _on_freeze(session_id: str, evaluated: dict[str, Any]) -> None:
         pid = int(evaluated.get("pid", 0))
+        webhook_dispatcher.dispatch_async(evaluated, containment="PAUSED (SIGSTOP)", force=True)
         socketio.emit(
             "process_state",
             {"session_id": session_id, "pid": pid, "state": "paused", "reason": "auto_freeze"},
@@ -154,6 +163,8 @@ def create_app(
                 "target": evaluated.get("target", ""),
                 "severity": evaluated.get("severity", "CRITICAL"),
                 "rule_matched": evaluated.get("rule_matched", ""),
+                "rule_type": evaluated.get("rule_type", "single"),
+                "matched_steps": evaluated.get("matched_steps", []),
                 "mitre_tag": evaluated.get("mitre_tag", ""),
                 "policy_profile": evaluated.get("policy_profile", ""),
                 "reason": evaluated.get("reason", "Critical policy violation detected"),
@@ -265,6 +276,159 @@ def create_app(
             return jsonify({"error": str(exc)}), 400
         socketio.emit("rules_updated", {"action": "add", "rule": created})
         return jsonify({"ok": True, "rule": created}), 201
+
+    @app.post("/api/rules/apply-yaml")
+    def api_rules_apply_yaml() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        rule_yaml = str(payload.get("rule_yaml") or "").strip()
+        persist = bool(payload.get("persist", False))
+        if not rule_yaml:
+            return jsonify({"error": "rule_yaml is required"}), 400
+        try:
+            applied = rule_store.apply_rule_yaml(rule_yaml, persist=persist)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+        socketio.emit("rules_updated", {"action": "apply_yaml", "rules": applied})
+        return jsonify({"ok": True, "applied_count": len(applied), "rules": applied}), 201
+
+    # ── REST API: Baseline Profile Generator & Policies ─────────────────────
+    @app.post("/api/sessions/<session_id>/generate-profile")
+    def api_session_generate_profile(session_id: str) -> tuple[Response, int]:
+        if session_id in ("clean-baseline", "clean"):
+            bundle = get_clean_calculator_baseline()
+            session_obj = bundle["session"]
+            events = bundle["events"]
+        elif session_id == "infected-preset":
+            bundle = get_infected_calculator_preset()
+            session_obj = bundle["session"]
+            events = bundle["events"]
+        else:
+            session_obj = db.get_session(session_id)
+            if not session_obj:
+                return jsonify({"error": "Session not found"}), 404
+            events = db.get_events(session_id)
+
+        generated = generate_baseline_profile(session_obj, events)
+        return jsonify({"ok": True, "session_id": session_id, **generated}), 200
+
+    @app.get("/api/policies/baseline")
+    def api_policies_get_baseline() -> Response:
+        return jsonify({"ok": True, "active_baseline": rule_store.get_active_baseline()})
+
+    @app.post("/api/policies/apply-baseline")
+    def api_policies_apply_baseline() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        baseline_yaml = str(payload.get("baseline_yaml") or "").strip()
+        activate = bool(payload.get("activate", True))
+        if not baseline_yaml:
+            return jsonify({"error": "baseline_yaml is required"}), 400
+        try:
+            applied = rule_store.apply_baseline_yaml(baseline_yaml, activate=activate)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+        socketio.emit("rules_updated", {"action": "baseline_applied", "baseline": applied})
+        return jsonify({"ok": True, "profile_name": applied["profile_name"], "active_baseline": applied}), 200
+
+    # ── REST API: Real-Time Webhook Alerts (Discord / Slack) ────────────────
+    @app.get("/api/settings/webhook")
+    def api_webhook_get() -> Response:
+        return jsonify({"ok": True, "webhook": webhook_dispatcher.get_status()})
+
+    @app.post("/api/settings/webhook")
+    def api_webhook_set() -> Response:
+        payload = request.get_json(silent=True) or {}
+        url = payload.get("url") if "url" in payload else None
+        enabled = payload.get("enabled") if "enabled" in payload else None
+        cooldown = payload.get("cooldown_seconds") if "cooldown_seconds" in payload else None
+        status = webhook_dispatcher.configure(
+            url=str(url) if url is not None else None,
+            enabled=bool(enabled) if enabled is not None else None,
+            cooldown_seconds=float(cooldown) if cooldown is not None else None,
+        )
+        return jsonify({"ok": True, "webhook": status})
+
+    @app.post("/api/settings/webhook/test")
+    def api_webhook_test() -> tuple[Response, int]:
+        result = webhook_dispatcher.send_test_alert()
+        return jsonify(result), 200
+
+    # ── REST API: AI Forensic Triage & Heuristic Fallback ───────────────────
+    @app.post("/api/triage")
+    def api_triage() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        session_id = str(payload.get("session_id") or "").strip()
+        event_id_raw = payload.get("event_id")
+        pid_raw = payload.get("pid")
+
+        events: list[dict[str, Any]] = []
+        if session_id:
+            if session_id == "clean-baseline":
+                events = get_clean_calculator_baseline()["events"]
+            elif session_id == "infected-preset":
+                events = get_infected_calculator_preset()["events"]
+            else:
+                if not db.get_session(session_id):
+                    return jsonify({"error": f"Session '{session_id}' not found"}), 404
+                events = db.get_events(session_id)
+        else:
+            with state_lock:
+                last_sid = kernel_state.get("last_session_id")
+            if last_sid:
+                events = db.get_events(str(last_sid))
+
+        target_event: dict[str, Any] | None = None
+        if event_id_raw not in (None, ""):
+            try:
+                eid = int(event_id_raw)
+                target_event = next((e for e in events if int(e.get("id", -1)) == eid), None)
+            except (TypeError, ValueError):
+                pass
+        if target_event is None and pid_raw not in (None, ""):
+            try:
+                pnum = int(pid_raw)
+                pid_evts = [e for e in events if int(e.get("pid", -1)) == pnum]
+                if pid_evts:
+                    target_event = next((e for e in reversed(pid_evts) if e.get("severity") == "CRITICAL"), pid_evts[-1])
+            except (TypeError, ValueError):
+                pass
+        if target_event is None and events:
+            target_event = next((e for e in reversed(events) if e.get("severity") == "CRITICAL"), events[-1])
+        if target_event is None and isinstance(payload.get("event"), dict):
+            target_event = payload["event"]
+        if target_event is None:
+            return jsonify({"error": "No matching event found for triage analysis"}), 404
+
+        pid = int(target_event.get("pid", 0))
+        pcb = controller.inspect_process_internals(pid, events=events, mode=active_mode) if pid > 0 else {}
+
+        # Build human-readable process lineage chain
+        proc_info: dict[int, tuple[int, str]] = {}
+        for e in events:
+            ep = int(e.get("pid", 0))
+            if ep:
+                proc_info[ep] = (int(e.get("ppid", 0)), str(e.get("comm") or f"pid-{ep}"))
+        chain: list[str] = []
+        seen_pids: set[int] = set()
+        cur = pid
+        while cur and cur not in seen_pids and len(chain) < 6:
+            seen_pids.add(cur)
+            if cur in proc_info:
+                pp, cm = proc_info[cur]
+                chain.insert(0, f"PID {cur} ({cm})")
+                cur = pp
+            else:
+                chain.insert(0, f"PID {cur} (host)")
+                break
+
+        idx = next((i for i, e in enumerate(events) if e.get("id") == target_event.get("id")), len(events) - 1)
+        surrounding = events[max(0, idx - 6): min(len(events), idx + 4)]
+        result = triage_analyzer.analyze(
+            event=target_event,
+            surrounding_events=surrounding,
+            process_tree=chain,
+            pcb=pcb,
+        )
+        return jsonify({**result, "event_id": target_event.get("id"), "pid": pid}), 200
 
     # ── REST API: eBPF Kernel Inspector ─────────────────────────────────────
     @app.get("/api/kernel/status")

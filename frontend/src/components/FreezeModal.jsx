@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { Sparkles } from "lucide-react";
 
-export default function FreezeModal({ activeFreeze, onDecision }) {
+export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat }) {
   const killBtnRef = useRef(null);
   const resumeBtnRef = useRef(null);
   const prevFocusRef = useRef(null);
@@ -145,27 +146,42 @@ export default function FreezeModal({ activeFreeze, onDecision }) {
               </div>
             </dl>
 
-            <div className="flex items-center justify-end gap-2.5 flex-wrap">
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <button
-                ref={killBtnRef}
                 type="button"
-                onClick={() => onDecision("kill")}
-                className="h-[34px] px-3.5 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
+                onClick={() => onAnalyzeThreat?.({ pid: activeFreeze.pid, event: activeFreeze })}
+                className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded text-[12px] font-semibold cursor-pointer transition-colors"
                 style={{
-                  background: "#EF4444",
-                  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
+                  background: "var(--bg-control)",
+                  border: "1px solid var(--hairline-strong)",
+                  color: "var(--accent)",
                 }}
               >
-                Kill Process (SIGKILL)
+                <Sparkles className="w-3.5 h-3.5" />
+                Analyze Threat
               </button>
-              <button
-                ref={resumeBtnRef}
-                type="button"
-                onClick={() => onDecision("resume")}
-                className="btn-amber h-[34px] px-3.5 rounded text-[12px] cursor-pointer"
-              >
-                Resume &amp; Allow (SIGCONT)
-              </button>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  ref={killBtnRef}
+                  type="button"
+                  onClick={() => onDecision("kill")}
+                  className="h-[34px] px-3.5 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
+                  style={{
+                    background: "#EF4444",
+                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
+                  }}
+                >
+                  Kill Process (SIGKILL)
+                </button>
+                <button
+                  ref={resumeBtnRef}
+                  type="button"
+                  onClick={() => onDecision("resume")}
+                  className="btn-amber h-[34px] px-3.5 rounded text-[12px] cursor-pointer"
+                >
+                  Resume &amp; Allow (SIGCONT)
+                </button>
+              </div>
             </div>
           </motion.div>
         </motion.div>

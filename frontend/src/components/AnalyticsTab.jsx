@@ -1,4 +1,17 @@
 import React, { useMemo, useState } from "react";
+import { Check, Download, ShieldPlus } from "lucide-react";
+
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 export default function AnalyticsTab({
   displayedEvents,
@@ -8,10 +21,16 @@ export default function AnalyticsTab({
   diffData,
   onRunQuickDiff,
   onRunCustomDiff,
+  activeBaseline,
+  generatedProfile,
+  onGenerateBaseline,
+  onApplyBaseline,
   theme,
 }) {
   const [baselineSel, setBaselineSel] = useState("clean-baseline");
   const [targetSel, setTargetSel] = useState("infected-preset");
+  const [genSessionSel, setGenSessionSel] = useState("clean-baseline");
+  const [genBusy, setGenBusy] = useState(false);
 
   const isDark = theme === "dark";
   const accent = isDark ? "#F59E0B" : "#D97706";
@@ -481,6 +500,115 @@ export default function AnalyticsTab({
           )}
         </div>
       )}
+
+      {/* Auto-Generated Least-Privilege Baseline Profile Card */}
+      <section className="surface-panel p-4 flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
+              Least-Privilege Hardening
+            </div>
+            <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Baseline Profile Generator (YAML &amp; Linux Seccomp)
+            </h3>
+          </div>
+          {activeBaseline && (
+            <span
+              className="mono inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold"
+              style={{ background: "var(--sem-emerald-soft)", border: "1px solid rgba(16,185,129,0.4)", color: "var(--sem-emerald)" }}
+            >
+              <Check className="w-3 h-3" />
+              Active: {activeBaseline.profile_name}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-end gap-2.5 flex-wrap">
+          <div className="flex flex-col gap-1">
+            <label className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
+              Source Clean Session
+            </label>
+            <select
+              value={genSessionSel}
+              onChange={(e) => setGenSessionSel(e.target.value)}
+              className="cmd-input cmd-select mono min-w-[240px]"
+            >
+              <option value="clean-baseline">Clean Calculator (Baseline)</option>
+              {sessionsList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.id} · {s.risk_level} ({s.event_count} evts)
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            disabled={genBusy}
+            onClick={async () => {
+              setGenBusy(true);
+              try {
+                await onGenerateBaseline(genSessionSel);
+              } finally {
+                setGenBusy(false);
+              }
+            }}
+            className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11.5px] cursor-pointer disabled:opacity-50"
+          >
+            <ShieldPlus className="w-3.5 h-3.5" />
+            {genBusy ? "Generating…" : "Generate Baseline Profile"}
+          </button>
+        </div>
+
+        {generatedProfile && (
+          <div className="flex flex-col gap-2.5 pt-2 border-t" style={{ borderColor: "var(--hairline)" }}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.paths_count ?? 0} paths
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.binaries_count ?? 0} binaries
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.endpoints_count ?? 0} endpoints
+                </span>
+                <span className="mono px-2 py-0.5 rounded text-[10px]" style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}>
+                  {generatedProfile.stats?.syscalls_count ?? 0} seccomp syscalls
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile(`${generatedProfile.profile_name}.yaml`, generatedProfile.baseline_yaml, "text/yaml")}
+                  className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                  style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+                >
+                  <Download className="w-3 h-3" />
+                  Download YAML
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile(`${generatedProfile.profile_name}-seccomp.json`, JSON.stringify(generatedProfile.seccomp_json, null, 2), "application/json")}
+                  className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                  style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+                >
+                  <Download className="w-3 h-3" />
+                  Download Seccomp JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyBaseline(generatedProfile.baseline_yaml)}
+                  className="btn-amber inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  Apply as Active Policy
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

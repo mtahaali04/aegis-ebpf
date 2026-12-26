@@ -11,6 +11,7 @@ import AnalyticsTab from "./components/AnalyticsTab";
 import RulesTab from "./components/RulesTab";
 import KernelTab from "./components/KernelTab";
 import FreezeModal from "./components/FreezeModal";
+import TriageDrawer from "./components/TriageDrawer";
 import { matchesEventFilters, selectBestEvent } from "./lib/telemetry";
 
 export default function App() {
@@ -230,6 +231,7 @@ export default function App() {
                   replayIndex={t.replayIndex}
                   userPinnedEvent={t.userPinnedEvent}
                   profile={t.profile}
+                  onAnalyzeThreat={t.runThreatTriage}
                 />
 
                 <LiveTopology
@@ -283,6 +285,10 @@ export default function App() {
               diffData={t.diffData}
               onRunQuickDiff={t.runQuickDiff}
               onRunCustomDiff={t.runCustomDiff}
+              activeBaseline={t.activeBaseline}
+              generatedProfile={t.generatedProfile}
+              onGenerateBaseline={t.generateBaselineProfile}
+              onApplyBaseline={t.applyBaselineProfile}
               theme={t.theme}
             />
           )}
@@ -295,6 +301,14 @@ export default function App() {
               onToggleRule={t.toggleRule}
               onAddCustomRule={t.addCustomRule}
               onShowToast={t.showToast}
+              webhookConfig={t.webhookConfig}
+              onSaveWebhook={t.saveWebhookConfig}
+              onTestWebhook={t.sendTestWebhook}
+              sessionsList={t.sessionsList}
+              activeBaseline={t.activeBaseline}
+              generatedProfile={t.generatedProfile}
+              onGenerateBaseline={t.generateBaselineProfile}
+              onApplyBaseline={t.applyBaselineProfile}
             />
           )}
 
@@ -302,7 +316,17 @@ export default function App() {
         </div>
       </div>
 
-      <FreezeModal activeFreeze={t.activeFreeze} onDecision={t.handleFreezeDecision} />
+      <FreezeModal
+        activeFreeze={t.activeFreeze}
+        onDecision={t.handleFreezeDecision}
+        onAnalyzeThreat={t.runThreatTriage}
+      />
+
+      <TriageDrawer
+        triageState={t.triageState}
+        onClose={t.closeTriage}
+        onApplyRuleYaml={t.applyRecommendedRuleYaml}
+      />
 
       <AnimatePresence>
         {t.toast && (

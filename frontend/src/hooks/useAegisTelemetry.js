@@ -44,6 +44,11 @@ export function useAegisTelemetry() {
   const [kernelStatus, setKernelStatus] = useState(null);
   const [diffData, setDiffData] = useState(null);
 
+  const [webhookConfig, setWebhookConfig] = useState(null);
+  const [activeBaseline, setActiveBaseline] = useState(null);
+  const [generatedProfile, setGeneratedProfile] = useState(null);
+  const [triageState, setTriageState] = useState({ open: false, loading: false, data: null, error: "" });
+
   const [freezeQueue, setFreezeQueue] = useState([]);
   const [activeFreeze, setActiveFreeze] = useState(null);
   const [toast, setToast] = useState("");
@@ -138,6 +143,118 @@ export function useAegisTelemetry() {
       // ignore
     }
   }, []);
+
+  const refreshWebhookConfig = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/settings/webhook");
+      setWebhookConfig(data.webhook || null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const saveWebhookConfig = useCallback(
+    async ({ url, enabled, cooldown_seconds }) => {
+      const body = {};
+      if (url !== undefined) body.url = url;
+      if (enabled !== undefined) body.enabled = enabled;
+      if (cooldown_seconds !== undefined) body.cooldown_seconds = cooldown_seconds;
+      const data = await apiFetch("/api/settings/webhook", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setWebhookConfig(data.webhook || null);
+      showToast("Webhook settings saved.");
+      return data.webhook;
+    },
+    [showToast]
+  );
+
+  const sendTestWebhook = useCallback(async () => {
+    const res = await apiFetch("/api/settings/webhook/test", { method: "POST" });
+    await refreshWebhookConfig();
+    showToast(res.ok ? `Test alert sent (${res.provider}).` : res.message || "Webhook test failed.");
+    return res;
+  }, [refreshWebhookConfig, showToast]);
+
+  const refreshActiveBaseline = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/policies/baseline");
+      setActiveBaseline(data.active_baseline || null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const generateBaselineProfile = useCallback(
+    async (sessionId) => {
+      const sid = sessionId || activeSessionRef.current || "clean-baseline";
+      const data = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/generate-profile`, {
+        method: "POST",
+      });
+      setGeneratedProfile(data);
+      showToast(`Generated baseline profile: ${data.profile_name}`);
+      return data;
+    },
+    [showToast]
+  );
+
+  const applyBaselineProfile = useCallback(
+    async (baselineYaml) => {
+      const data = await apiFetch("/api/policies/apply-baseline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseline_yaml: baselineYaml, activate: true }),
+      });
+      setActiveBaseline(data.active_baseline || null);
+      showToast(`Active baseline policy applied: ${data.profile_name}`);
+      return data;
+    },
+    [showToast]
+  );
+
+  const runThreatTriage = useCallback(
+    async ({ eventId = null, pid = null, event = null } = {}) => {
+      setTriageState({ open: true, loading: true, data: null, error: "" });
+      try {
+        const res = await apiFetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: activeSessionRef.current || "",
+            event_id: eventId,
+            pid,
+            event,
+          }),
+        });
+        setTriageState({ open: true, loading: false, data: res, error: "" });
+        return res;
+      } catch (err) {
+        setTriageState({ open: true, loading: false, data: null, error: err.message });
+        return null;
+      }
+    },
+    []
+  );
+
+  const closeTriage = useCallback(() => {
+    setTriageState((s) => ({ ...s, open: false }));
+  }, []);
+
+  const applyRecommendedRuleYaml = useCallback(
+    async (ruleYaml) => {
+      const res = await apiFetch("/api/rules/apply-yaml", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rule_yaml: ruleYaml, persist: false }),
+      });
+      await refreshRules();
+      showToast(`Applied ${res.applied_count || 1} rule(s) live.`);
+      return res;
+    },
+    [refreshRules, showToast]
+  );
 
   const runQuickDiff = useCallback(async () => {
     try {
@@ -277,6 +394,8 @@ export function useAegisTelemetry() {
     refreshSessions();
     refreshRules();
     refreshKernelStatus();
+    refreshWebhookConfig();
+    refreshActiveBaseline();
 
     const socket = io({ transports: ["websocket", "polling"] });
     socketRef.current = socket;
@@ -732,6 +851,9 @@ export function useAegisTelemetry() {
     rules, ruleProfileFilter, setRuleProfileFilter, toggleRule, addCustomRule,
     kernelStatus, refreshKernelStatus,
     diffData, runQuickDiff, runCustomDiff,
+    webhookConfig, refreshWebhookConfig, saveWebhookConfig, sendTestWebhook,
+    activeBaseline, generatedProfile, generateBaselineProfile, applyBaselineProfile,
+    triageState, runThreatTriage, closeTriage, applyRecommendedRuleYaml,
     activeFreeze, handleFreezeDecision,
     toast, showToast,
   };

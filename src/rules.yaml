@@ -131,5 +131,50 @@ mitre_mappings:
   c2_protocol: "T1071 Application Layer Protocol"
   file_deletion: "T1070.004 File Deletion"
 
+# Stateful multi-step behavioral sequence rules (sliding window)
+stateful_rules:
+  - id: "stateful_credential_exfiltration"
+    name: "Credential Exfiltration Chain"
+    severity: "CRITICAL"
+    window_seconds: 12
+    scope: "tree"
+    mitre_tag: "T1552 -> T1041 Credential Exfiltration"
+    description: "Sensitive credential read followed by external outbound network connection or transfer binary execution."
+    steps:
+      - syscall: "openat"
+        pattern: "(\\.env|id_rsa|fake_id_rsa|id_ed25519|/etc/passwd|/etc/shadow|\\.ssh)"
+        description: "Sensitive credential/key file read"
+      - syscall: "tcp_v4_connect|execve"
+        pattern: "(curl|nc|ncat|wget|:\\d+$)"
+        external_ip_only_for_net: true
+        description: "External egress socket or transfer tool execution"
+
+  - id: "stateful_ransomware_staging_wipe"
+    name: "Ransomware Staging & Wipe"
+    severity: "CRITICAL"
+    window_seconds: 8
+    scope: "tree"
+    mitre_tag: "T1486 Data Encrypted for Impact"
+    description: "Rapid sequence of 3 or more file deletions within a short sliding window."
+    steps:
+      - syscall: "unlinkat"
+        min_count: 3
+        description: "Rapid file deletion burst (3+ unlinkat calls)"
+
+  - id: "stateful_reverse_shell_chain"
+    name: "Reverse Shell Chain"
+    severity: "CRITICAL"
+    window_seconds: 12
+    scope: "tree"
+    mitre_tag: "T1059.004 -> T1071 Reverse Shell"
+    description: "Interactive shell spawn followed by an outbound TCPv4 socket connection."
+    steps:
+      - syscall: "execve"
+        pattern: "(^|/)(sh|bash|dash|zsh)$"
+        description: "Shell interpreter spawned via execve"
+      - syscall: "tcp_v4_connect"
+        pattern: ":\\d+$"
+        description: "Outbound TCPv4 socket established"
+
 # Dynamically added rules via Policy & Rule Studio
 custom_rules: []

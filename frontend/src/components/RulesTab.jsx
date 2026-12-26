@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Bell, Check, Download, Send, ShieldPlus } from "lucide-react";
 
 const PROFILE_FILTERS = [
   { id: "all", label: "All Profiles" },
@@ -7,6 +8,18 @@ const PROFILE_FILTERS = [
   { id: "ransomware_watch", label: "Ransomware Watch" },
 ];
 
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export default function RulesTab({
   rules,
   ruleProfileFilter,
@@ -14,6 +27,14 @@ export default function RulesTab({
   onToggleRule,
   onAddCustomRule,
   onShowToast,
+  webhookConfig,
+  onSaveWebhook,
+  onTestWebhook,
+  sessionsList,
+  activeBaseline,
+  generatedProfile,
+  onGenerateBaseline,
+  onApplyBaseline,
 }) {
   const [name, setName] = useState("");
   const [pattern, setPattern] = useState("");
@@ -21,6 +42,19 @@ export default function RulesTab({
   const [severity, setSeverity] = useState("CRITICAL");
   const [profile, setProfile] = useState("all");
   const [mitreTag, setMitreTag] = useState("");
+
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [webhookStatus, setWebhookStatus] = useState("");
+  const [testingHook, setTestingHook] = useState(false);
+  const [genSessionSel, setGenSessionSel] = useState("clean-baseline");
+
+  useEffect(() => {
+    if (webhookConfig) {
+      setWebhookEnabled(Boolean(webhookConfig.enabled));
+      if (webhookConfig.masked_url && !webhookUrl) setWebhookUrl(webhookConfig.masked_url);
+    }
+  }, [webhookConfig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filtered = useMemo(
     () => rules.filter((r) => ruleProfileFilter === "all" || r.profile === ruleProfileFilter || r.profile === "all"),
@@ -112,6 +146,14 @@ export default function RulesTab({
                       >
                         {r.severity}
                       </span>
+                      {r.rule_type === "stateful" && (
+                        <span
+                          className="mono px-1.5 py-0.5 rounded text-[9px] font-bold uppercase"
+                          style={{ background: "var(--sem-crimson-soft)", border: "1px solid rgba(239,68,68,0.45)", color: "var(--crit-text)" }}
+                        >
+                          STATEFUL
+                        </span>
+                      )}
                       {r.custom && (
                         <span
                           className="mono px-1.5 py-0.5 rounded text-[9px] font-bold uppercase"
@@ -288,6 +330,167 @@ export default function RulesTab({
             </button>
           </form>
         </aside>
+      </div>
+
+      {/* Bottom Row: Webhook Alerts + Baseline Profile Generator */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <section className="surface-panel p-4 flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
+                Real-Time Notifications
+              </div>
+              <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold inline-flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                <Bell className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Webhook Alerts (Discord / Slack)
+              </h3>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <input
+                type="checkbox"
+                checked={webhookEnabled}
+                onChange={async (e) => {
+                  const next = e.target.checked;
+                  setWebhookEnabled(next);
+                  await onSaveWebhook({ enabled: next, url: webhookUrl });
+                }}
+              />
+              <span>{webhookEnabled ? "Enabled" : "Disabled"}</span>
+            </label>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-[9.5px] font-semibold uppercase tracking-[0.08em]" style={{ color: "var(--text-muted)" }}>
+              Webhook URL (or set AEGIS_WEBHOOK_URL in .env)
+            </label>
+            <input
+              type="text"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder="https://discord.com/api/webhooks/..."
+              className="cmd-input mono !h-[32px] w-full"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={async () => {
+                const st = await onSaveWebhook({ url: webhookUrl, enabled: webhookEnabled });
+                setWebhookStatus(`Saved (${st?.provider || "none"}, ${st?.enabled ? "enabled" : "disabled"}).`);
+              }}
+              className="h-[29px] px-3 rounded text-[11.5px] font-semibold cursor-pointer"
+              style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+            >
+              Save Config
+            </button>
+            <button
+              type="button"
+              disabled={testingHook}
+              onClick={async () => {
+                setTestingHook(true);
+                try {
+                  await onSaveWebhook({ url: webhookUrl, enabled: webhookEnabled });
+                  const res = await onTestWebhook();
+                  setWebhookStatus(res.ok ? `OK — ${res.message} (${res.provider})` : res.message || "Test failed");
+                } finally {
+                  setTestingHook(false);
+                }
+              }}
+              className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11.5px] cursor-pointer disabled:opacity-50"
+            >
+              <Send className="w-3 h-3" />
+              {testingHook ? "Sending…" : "Send Test Alert"}
+            </button>
+            {webhookConfig?.stats && (
+              <span className="mono text-[10px] ml-auto" style={{ color: "var(--text-muted)" }}>
+                sent:{webhookConfig.stats.sent} · limited:{webhookConfig.stats.rate_limited} · err:{webhookConfig.stats.failed}
+              </span>
+            )}
+          </div>
+
+          {webhookStatus && (
+            <div className="mono text-[10.5px]" style={{ color: webhookStatus.startsWith("OK") ? "var(--sem-emerald)" : "var(--text-secondary)" }}>
+              {webhookStatus}
+            </div>
+          )}
+        </section>
+
+        <section className="surface-panel p-4 flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
+                Least-Privilege Hardening
+              </div>
+              <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Generate Baseline Profile
+              </h3>
+            </div>
+            {activeBaseline && (
+              <span
+                className="mono inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-semibold"
+                style={{ background: "var(--sem-emerald-soft)", color: "var(--sem-emerald)" }}
+              >
+                <Check className="w-3 h-3" />
+                {activeBaseline.profile_name}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={genSessionSel}
+              onChange={(e) => setGenSessionSel(e.target.value)}
+              className="cmd-input cmd-select mono flex-1 min-w-[180px]"
+            >
+              <option value="clean-baseline">Clean Calculator (Baseline)</option>
+              {(sessionsList || []).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.id} · {s.risk_level} ({s.event_count})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onGenerateBaseline(genSessionSel)}
+              className="btn-amber inline-flex items-center gap-1.5 h-[29px] px-3 rounded text-[11.5px] cursor-pointer"
+            >
+              <ShieldPlus className="w-3.5 h-3.5" />
+              Generate
+            </button>
+          </div>
+
+          {generatedProfile && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => downloadTextFile(`${generatedProfile.profile_name}.yaml`, generatedProfile.baseline_yaml, "text/yaml")}
+                className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+              >
+                <Download className="w-3 h-3" />
+                YAML
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadTextFile(`${generatedProfile.profile_name}-seccomp.json`, JSON.stringify(generatedProfile.seccomp_json, null, 2), "application/json")}
+                className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer"
+                style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-primary)" }}
+              >
+                <Download className="w-3 h-3" />
+                Seccomp JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyBaseline(generatedProfile.baseline_yaml)}
+                className="btn-amber inline-flex items-center gap-1 h-[26px] px-2.5 rounded text-[10.5px] cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                Apply Active
+              </button>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );
