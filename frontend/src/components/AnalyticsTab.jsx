@@ -58,10 +58,13 @@ export default function AnalyticsTab({
       { key: "execve", color: "#A78BFA", count: 0 },
       { key: "tcp_v4_connect", color: "#F59E0B", count: 0 },
       { key: "unlinkat", color: "#EF4444", count: 0 },
+      { key: "evasion", color: "#EC4899", count: 0 },
     ];
     const map = new Map(buckets.map((b) => [b.key, b]));
     for (const e of displayedEvents) {
-      const b = map.get(String(e.syscall || "").toLowerCase());
+      const sc = String(e.syscall || "").toLowerCase();
+      const k = ["memfd_create", "execveat", "io_uring_submit_req"].includes(sc) ? "evasion" : sc;
+      const b = map.get(k);
       if (b) b.count += 1;
     }
     const total = buckets.reduce((s, b) => s + b.count, 0);

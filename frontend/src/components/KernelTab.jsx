@@ -1,66 +1,155 @@
 import React from "react";
 
-export default function KernelTab({ kernelStatus }) {
+export default function KernelTab({ kernelStatus, onUpdateKernelConfig }) {
   const rb = kernelStatus?.ring_buffer || {};
   const hooks = kernelStatus?.hooks || [];
   const pids = kernelStatus?.tracked_pids || [];
   const utilPct = Number(rb.utilization_pct ?? 0);
+  const engine = String(kernelStatus?.engine || "mock").toLowerCase();
+  const engineLabel = engine === "libbpf-core" ? "LIBBPF CO-RE" : engine === "bcc" ? "BCC" : "MOCK";
+  const filteringEnabled = kernelStatus?.filtering_enabled !== false;
+  const inKernelBlocking = Boolean(kernelStatus?.in_kernel_blocking);
+  const lsmActive = Boolean(kernelStatus?.lsm_active);
+  const eventsFiltered = kernelStatus?.events_filtered ?? rb.events_filtered ?? 0;
+  const inKernelBlocks = kernelStatus?.in_kernel_blocks ?? rb.in_kernel_blocks ?? 0;
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
           <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-            Kernel Observability
+            Kernel Observability · CO-RE Ring Buffer
           </div>
           <h2 className="display-font m-0 mt-0.5 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
             eBPF Kernel Inspector
           </h2>
         </div>
-        <span
-          className="mono px-2.5 py-1 rounded-full text-[10.5px]"
-          style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
-        >
-          {kernelStatus?.host_os || "—"}
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
+            className="mono px-2.5 py-1 rounded-full text-[10px] font-bold tracking-[0.06em]"
+            style={{
+              background: engine === "libbpf-core" ? "var(--sem-emerald-soft)" : engine === "bcc" ? "var(--sem-amber-soft)" : "var(--sem-sky-soft)",
+              border: "1px solid var(--hairline-strong)",
+              color: engine === "libbpf-core" ? "var(--sem-emerald)" : engine === "bcc" ? "var(--accent)" : "var(--sem-sky)",
+            }}
+          >
+            ENGINE: {engineLabel}
+          </span>
+          <span
+            className="mono px-2.5 py-1 rounded-full text-[10px] font-semibold"
+            style={{
+              background: lsmActive ? "var(--sem-emerald-soft)" : "var(--bg-panel)",
+              border: "1px solid var(--hairline-strong)",
+              color: lsmActive ? "var(--sem-emerald)" : "var(--text-muted)",
+            }}
+          >
+            LSM BPF: {lsmActive ? "ACTIVE" : "OFF"}
+          </span>
+          <span
+            className="mono px-2.5 py-1 rounded-full text-[10.5px]"
+            style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+          >
+            {kernelStatus?.host_os || "—"}
+          </span>
+        </div>
       </div>
 
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="surface-panel p-4 flex flex-col gap-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Throughput</div>
-          <div className="display-font tabular-nums text-[28px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
+      {/* Live Kernel Control Bar */}
+      <section className="surface-panel px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+        <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+          <strong style={{ color: "var(--text-primary)" }}>Live BPF Map Controls</strong> — updates{" "}
+          <span className="mono">filter_config</span> without restarting the agent.
+        </div>
+        <div className="flex items-center gap-3 flex-wrap">
+          <label
+            className="inline-flex items-center gap-2 h-[28px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap"
+            style={{
+              background: filteringEnabled ? "var(--sem-emerald-soft)" : "var(--bg-well)",
+              border: filteringEnabled ? "1px solid rgba(16,185,129,0.45)" : "1px solid var(--hairline-strong)",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={filteringEnabled}
+              onChange={(e) => onUpdateKernelConfig?.({ filtering_enabled: e.target.checked })}
+              aria-label="In-Kernel Noise Filter"
+            />
+            <span className="mono text-[10px] font-bold uppercase tracking-[0.06em]" style={{ color: filteringEnabled ? "var(--sem-emerald)" : "var(--text-muted)" }}>
+              In-Kernel Noise Filter
+            </span>
+          </label>
+          <label
+            className="inline-flex items-center gap-2 h-[28px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap"
+            style={{
+              background: inKernelBlocking ? "var(--sem-crimson-soft)" : "var(--bg-well)",
+              border: inKernelBlocking ? "1px solid rgba(239,68,68,0.5)" : "1px solid var(--hairline-strong)",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={inKernelBlocking}
+              onChange={(e) => onUpdateKernelConfig?.({ in_kernel_blocking: e.target.checked })}
+              aria-label="In-Kernel Blocking"
+            />
+            <span className="mono text-[10px] font-bold uppercase tracking-[0.06em]" style={{ color: inKernelBlocking ? "var(--crit-text)" : "var(--text-muted)" }}>
+              In-Kernel Blocking (SIGSTOP/LSM)
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Throughput</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {rb.events_processed ?? 0}
           </div>
-          <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Events Processed</div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Events Processed</div>
         </div>
 
-        <div className="surface-panel p-4 flex flex-col gap-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Ring Buffer</div>
-          <div className="display-font tabular-nums text-[28px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Filter Map</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight text-[#38BDF8]">
+            {eventsFiltered}
+          </div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-Kernel Filtered</div>
+        </div>
+
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Containment</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: inKernelBlocks > 0 ? "var(--crit-text)" : "var(--text-primary)" }}>
+            {inKernelBlocks}
+          </div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-Kernel Blocks</div>
+        </div>
+
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Ring Buffer</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {utilPct.toFixed(1)}%
           </div>
           <div className="h-1 rounded-full overflow-hidden" style={{ background: "var(--bg-well)" }}>
             <div className="h-full transition-all duration-300" style={{ width: `${Math.min(100, utilPct)}%`, background: "var(--accent-grad)" }} />
           </div>
-          <div className="mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <div className="mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
             {Number(rb.events_per_sec ?? 0).toFixed(2)} evt/sec
           </div>
         </div>
 
-        <div className="surface-panel p-4 flex flex-col gap-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Reliability</div>
-          <div className="display-font tabular-nums text-[28px] font-bold leading-tight text-[#10B981]">
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>Reliability</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight text-[#10B981]">
             {rb.dropped_events ?? 0}
           </div>
-          <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Dropped Events</div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Dropped Events</div>
         </div>
 
-        <div className="surface-panel p-4 flex flex-col gap-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>BPF Hash Map</div>
-          <div className="display-font tabular-nums text-[28px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
+        <div className="surface-panel p-3.5 flex flex-col gap-1">
+          <div className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>BPF Hash Map</div>
+          <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {rb.tracked_count ?? 0}
           </div>
-          <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Tracked PIDs (max 4096)</div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Tracked PIDs (max 4096)</div>
         </div>
       </section>
 

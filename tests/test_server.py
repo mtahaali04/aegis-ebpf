@@ -176,7 +176,7 @@ def test_scenarios_and_kernel_status(tmp_path: Path) -> None:
 
     scens = client.get("/api/scenarios").get_json()["scenarios"]
     ids = {s["id"] for s in scens}
-    assert {"credential_stealer", "ransomware_burst", "reverse_shell"} == ids
+    assert {"credential_stealer", "ransomware_burst", "reverse_shell", "fileless_malware", "iouring_stealth"} == ids
 
     # Scenario B: Ransomware Burst (22 rapid unlinkat deletions)
     r_start = client.post(

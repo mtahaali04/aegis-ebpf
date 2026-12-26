@@ -144,6 +144,29 @@ export function useAegisTelemetry() {
     }
   }, []);
 
+  const updateKernelConfig = useCallback(
+    async ({ filtering_enabled, in_kernel_blocking, ignore_pid } = {}) => {
+      const body = {};
+      if (filtering_enabled !== undefined) body.filtering_enabled = Boolean(filtering_enabled);
+      if (in_kernel_blocking !== undefined) body.in_kernel_blocking = Boolean(in_kernel_blocking);
+      if (ignore_pid !== undefined) body.ignore_pid = Number(ignore_pid);
+      const data = await apiFetch("/api/kernel/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setKernelStatus((prev) => (prev ? { ...prev, ...data } : data));
+      await refreshKernelStatus();
+      if (filtering_enabled !== undefined) {
+        showToast(`In-Kernel Noise Filter ${filtering_enabled ? "enabled" : "disabled"}.`);
+      } else if (in_kernel_blocking !== undefined) {
+        showToast(`In-Kernel Blocking ${in_kernel_blocking ? "enabled" : "disabled"}.`);
+      }
+      return data;
+    },
+    [refreshKernelStatus, showToast]
+  );
+
   const refreshWebhookConfig = useCallback(async () => {
     try {
       const data = await apiFetch("/api/settings/webhook");
@@ -215,14 +238,14 @@ export function useAegisTelemetry() {
   );
 
   const runThreatTriage = useCallback(
-    async ({ eventId = null, pid = null, event = null } = {}) => {
+    async ({ eventId = null, pid = null, event = null, sessionId = null } = {}) => {
       setTriageState({ open: true, loading: true, data: null, error: "" });
       try {
         const res = await apiFetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            session_id: activeSessionRef.current || "",
+            session_id: sessionId || activeSessionRef.current || "",
             event_id: eventId,
             pid,
             event,
@@ -424,6 +447,10 @@ export function useAegisTelemetry() {
       }
     });
     socket.on("rules_updated", () => refreshRules());
+    socket.on("kernel_config_updated", () => refreshKernelStatus());
+    socket.on("kernel_stats_updated", (stats) => {
+      setKernelStatus((prev) => (prev ? { ...prev, ...stats, ring_buffer: { ...(prev.ring_buffer || {}), ...stats } } : prev));
+    });
     socket.on("session_completed", (msg) => {
       if (msg.session_id !== activeSessionRef.current) return;
       flushIncomingEvents();
@@ -454,7 +481,7 @@ export function useAegisTelemetry() {
   ]);
 
   const loadSession = useCallback(
-    async (sessionId) => {
+    async (sessionId, deepLink = null) => {
       if (!sessionId) return;
       stopReplay();
       incomingQueueRef.current = [];
@@ -471,7 +498,6 @@ export function useAegisTelemetry() {
         setActiveFreeze(null);
         setSessionRunning(isRunning);
         setReplayIndex(null);
-        setUserPinnedEvent(false);
         setActiveStageFilter(null);
         setActiveNodeFilter(null);
         setActiveZoneFilter(null);
@@ -491,22 +517,78 @@ export function useAegisTelemetry() {
           }
         }
 
-        const best = selectBestEvent(loadedEvents);
-        if (best) {
-          setSelectedEventId(best.id);
-          setSelectedPid(best.pid);
-          fetchProcessInternals(best.pid, sessionId);
+        let chosen = null;
+        let pinned = false;
+        if (deepLink?.eventId != null && deepLink.eventId !== "") {
+          chosen = loadedEvents.find((e) => Number(e.id) === Number(deepLink.eventId)) || null;
+          if (chosen) pinned = true;
+        }
+        if (!chosen && deepLink?.pid != null && deepLink.pid !== "") {
+          const pidEvents = loadedEvents.filter((e) => Number(e.pid) === Number(deepLink.pid));
+          if (pidEvents.length) {
+            chosen = selectBestEvent(pidEvents);
+            pinned = true;
+          }
+        }
+        if (!chosen) {
+          chosen = selectBestEvent(loadedEvents);
+        }
+
+        setUserPinnedEvent(pinned);
+        if (chosen) {
+          setSelectedEventId(chosen.id);
+          setSelectedPid(chosen.pid);
+          fetchProcessInternals(chosen.pid, sessionId);
         } else {
           setSelectedEventId(null);
           setSelectedPid(null);
           setPcbData(null);
         }
+
+        if (deepLink?.autoTriage && (chosen || deepLink.eventId != null || deepLink.pid != null)) {
+          runThreatTriage({
+            sessionId,
+            eventId: chosen?.id ?? (deepLink.eventId ? Number(deepLink.eventId) : null),
+            pid: chosen?.pid ?? (deepLink.pid ? Number(deepLink.pid) : null),
+            event: chosen,
+          });
+        }
       } catch (err) {
         showToast(`Load failed: ${err.message}`);
       }
     },
-    [fetchProcessInternals, showToast, stopReplay]
+    [fetchProcessInternals, runThreatTriage, showToast, stopReplay]
   );
+
+  const deepLinkAppliedRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkAppliedRef.current) return;
+    deepLinkAppliedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const sid = params.get("session");
+    const eid = params.get("event");
+    const pidParam = params.get("pid");
+    const triageParam = params.get("triage");
+    const autoTriage = triageParam === "1" || triageParam === "true";
+
+    if (!sid && !eid && !pidParam && !autoTriage) return;
+    setActiveTab("monitor");
+    const dl = {
+      eventId: eid ? Number(eid) : null,
+      pid: pidParam ? Number(pidParam) : null,
+      autoTriage,
+    };
+    if (sid) {
+      loadSession(sid, dl);
+      return;
+    }
+    apiFetch("/api/sessions")
+      .then((res) => {
+        const newest = (res.sessions || [])[0];
+        if (newest?.id) loadSession(newest.id, dl);
+      })
+      .catch(() => {});
+  }, [loadSession]);
 
   const startSession = useCallback(
     async ({ scenarioOverride = null } = {}) => {
@@ -849,7 +931,7 @@ export function useAegisTelemetry() {
     replayIndex, isReplaying, toggleReplay, scrubToIndex, returnToLive,
     criticalFlash,
     rules, ruleProfileFilter, setRuleProfileFilter, toggleRule, addCustomRule,
-    kernelStatus, refreshKernelStatus,
+    kernelStatus, refreshKernelStatus, updateKernelConfig,
     diffData, runQuickDiff, runCustomDiff,
     webhookConfig, refreshWebhookConfig, saveWebhookConfig, sendTestWebhook,
     activeBaseline, generatedProfile, generateBaselineProfile, applyBaselineProfile,

@@ -396,6 +396,12 @@ class FlightRecorderDB:
             details["_stateful_rule_id"] = str(event.get("stateful_rule_id") or "")
         if event.get("stateful_rule_name") is not None:
             details["_stateful_rule_name"] = str(event.get("stateful_rule_name") or "")
+        if event.get("blocked_in_kernel") is not None:
+            details["_blocked_in_kernel"] = bool(event.get("blocked_in_kernel", False))
+        if event.get("block_method") is not None:
+            details["_block_method"] = str(event.get("block_method") or "none")
+        if event.get("evasion") is not None:
+            details["_evasion"] = bool(event.get("evasion", False))
         details_json = json.dumps(details)
         severity = str(event.get("severity", "INFO")).upper()
 
@@ -446,6 +452,9 @@ class FlightRecorderDB:
                 "matched_steps": list(event.get("matched_steps") or details.get("_matched_steps") or []),
                 "stateful_rule_id": str(event.get("stateful_rule_id") or details.get("_stateful_rule_id", "")),
                 "stateful_rule_name": str(event.get("stateful_rule_name") or details.get("_stateful_rule_name", "")),
+                "blocked_in_kernel": bool(event.get("blocked_in_kernel", details.get("_blocked_in_kernel", False))),
+                "block_method": str(event.get("block_method") or details.get("_block_method", "none")),
+                "evasion": bool(event.get("evasion", details.get("_evasion", False))),
             }
         )
         return stored
@@ -471,6 +480,9 @@ class FlightRecorderDB:
         data["matched_steps"] = list(parsed.pop("_matched_steps", None) or [])
         data["stateful_rule_id"] = str(parsed.pop("_stateful_rule_id", "") or "")
         data["stateful_rule_name"] = str(parsed.pop("_stateful_rule_name", "") or "")
+        data["blocked_in_kernel"] = bool(parsed.pop("_blocked_in_kernel", False))
+        data["block_method"] = str(parsed.pop("_block_method", "none") or "none")
+        data["evasion"] = bool(parsed.pop("_evasion", False))
         data["details"] = parsed
         return data
 
@@ -526,6 +538,8 @@ class FlightRecorderDB:
                 clauses.append("category = 'process'")
             elif cat == "network":
                 clauses.append("category = 'network'")
+            elif cat == "evasion":
+                clauses.append("category = 'evasion'")
             else:
                 clauses.append("category = ?")
                 params.append(cat)

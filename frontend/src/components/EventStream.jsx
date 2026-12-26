@@ -22,6 +22,7 @@ function sevBadgeStyle(sev) {
 function catBadgeStyle(cat) {
   const c = String(cat || "file").toLowerCase();
   if (c === "delete") return { bg: "var(--sem-crimson-soft)", color: "var(--crit-text)" };
+  if (c === "evasion") return { bg: "rgba(245,158,11,0.18)", color: "var(--accent)" };
   if (c === "process") return { bg: "var(--sem-violet-soft)", color: "var(--sem-violet)" };
   if (c === "network") return { bg: "var(--sem-amber-soft)", color: "var(--sem-amber)" };
   return { bg: "var(--sem-sky-soft)", color: "var(--sem-sky)" };
@@ -330,6 +331,30 @@ function EventStream({
                     {evt.syscall}
                   </span>
                   <span className="mono truncate text-[11px]" title={evt.target || ""} style={{ color: "var(--text-secondary)" }}>
+                    {evt.blocked_in_kernel && (
+                      <span
+                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
+                        style={{
+                          background: "var(--sem-crimson-soft)",
+                          border: "1px solid rgba(239,68,68,0.6)",
+                          color: "var(--crit-text)",
+                        }}
+                      >
+                        IN-KERNEL BLOCKED
+                      </span>
+                    )}
+                    {(evt.evasion || evt.category === "evasion" || ["memfd_create", "execveat", "io_uring_submit_req"].includes(evt.syscall)) && (
+                      <span
+                        className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
+                        style={{
+                          background: "var(--sem-amber-soft)",
+                          border: "1px solid rgba(245,158,11,0.55)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        EVASION
+                      </span>
+                    )}
                     {evt.rule_type === "stateful" && (
                       <span
                         className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase tracking-[0.06em]"
@@ -451,6 +476,22 @@ function EventStream({
                   Assessment
                 </span>
                 <span className="mono truncate text-[11.5px]" style={{ color: "var(--text-primary)" }}>
+                  {selectedEvent.blocked_in_kernel && (
+                    <span
+                      className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase"
+                      style={{ background: "var(--sem-crimson-soft)", border: "1px solid rgba(239,68,68,0.6)", color: "var(--crit-text)" }}
+                    >
+                      IN-KERNEL BLOCKED ({selectedEvent.block_method || "SIGSTOP"})
+                    </span>
+                  )}
+                  {(selectedEvent.evasion || selectedEvent.category === "evasion") && (
+                    <span
+                      className="mono inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded text-[8.5px] font-bold uppercase"
+                      style={{ background: "var(--sem-amber-soft)", border: "1px solid rgba(245,158,11,0.5)", color: "var(--accent)" }}
+                    >
+                      EVASION
+                    </span>
+                  )}
                   {selectedEvent.reason || "—"} · {selectedEvent.risk_score ?? 0}/100
                 </span>
               </div>

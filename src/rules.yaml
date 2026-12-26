@@ -130,6 +130,8 @@ mitre_mappings:
   impact_encrypt: "T1486 Data Encrypted for Impact"
   c2_protocol: "T1071 Application Layer Protocol"
   file_deletion: "T1070.004 File Deletion"
+  fileless_exec: "T1620 Reflective Code Loading (Fileless Execution)"
+  iouring_evasion: "T1562.001 Impair Defenses (io_uring Async Evasion)"
 
 # Stateful multi-step behavioral sequence rules (sliding window)
 stateful_rules:
@@ -175,6 +177,33 @@ stateful_rules:
       - syscall: "tcp_v4_connect"
         pattern: ":\\d+$"
         description: "Outbound TCPv4 socket established"
+
+  - id: "stateful_fileless_ram_execution"
+    name: "Fileless RAM Execution Chain"
+    severity: "CRITICAL"
+    window_seconds: 10
+    scope: "tree"
+    mitre_tag: "T1620 Reflective Code Loading (Fileless Execution)"
+    description: "Anonymous in-memory file creation (memfd_create) followed by direct execution via execveat."
+    steps:
+      - syscall: "memfd_create"
+        description: "Anonymous RAM file descriptor staged via memfd_create"
+      - syscall: "execveat"
+        description: "In-memory payload executed via execveat"
+
+  - id: "stateful_iouring_stealth_exfil"
+    name: "io_uring Stealth Exfiltration Chain"
+    severity: "CRITICAL"
+    window_seconds: 10
+    scope: "tree"
+    mitre_tag: "T1562.001 -> T1041 io_uring Stealth Exfiltration"
+    description: "Async io_uring submission bypassing standard syscall hooks followed by sensitive access or external egress."
+    steps:
+      - syscall: "io_uring_submit_req"
+        description: "Async io_uring SQE submitted to kernel"
+      - syscall: "tcp_v4_connect|io_uring_submit_req"
+        pattern: "(4444|:\\d+$|\\.env|fake_id_rsa|IORING_OP_CONNECT)"
+        description: "Follow-on async or outbound exfiltration operation"
 
 # Dynamically added rules via Policy & Rule Studio
 custom_rules: []

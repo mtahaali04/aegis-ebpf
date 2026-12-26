@@ -6,3 +6,7 @@ __pycache__/
 .env
 .pytest_cache/
 node_modules/
+src/kernel/core/vmlinux.h
+src/kernel/core/aegis.bpf.o
+src/kernel/core/aegis.skel.h
+src/kernel/core/aegis-agent

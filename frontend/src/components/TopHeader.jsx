@@ -196,6 +196,8 @@ export default function TopHeader({
             <option value="credential_stealer">A · Credential Stealer</option>
             <option value="ransomware_burst">B · Ransomware Burst</option>
             <option value="reverse_shell">C · Reverse Shell</option>
+            <option value="fileless_malware">D · Fileless Malware</option>
+            <option value="iouring_stealth">E · io_uring Stealth</option>
             <option value="clean_calculator">0 · Clean Baseline</option>
           </select>
           <button

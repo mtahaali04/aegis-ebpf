@@ -240,6 +240,46 @@ class TriageAnalyzer:
                 severity="CRITICAL" if severity == "CRITICAL" else "WARNING",
                 mitre_tag=mitre,
             )
+        elif syscall in ("memfd_create", "execveat"):
+            summary = (
+                f"Fileless in-memory execution attempt detected on `{comm}` (PID {pid}) via `{syscall}({target})` "
+                f"along lineage {chain_text}. Adversaries use `memfd_create`/`execveat` to stage and execute payloads "
+                f"purely in RAM without writing binaries to disk ({mitre}). Snapshot: {mem_info}."
+            )
+            narrative = [
+                f"Lineage `{chain_text}` allocated or executed an anonymous RAM-backed descriptor.",
+                f"CO-RE tracepoint `sys_enter_{syscall}` captured target `{target}`.",
+                f"Mapped to MITRE ATT&CK {mitre} at severity {severity}.",
+            ]
+            risk_score = max(base_score, 95)
+            justification = f"Anonymous memory staging/execution via `{syscall}` indicates fileless malware ({mitre})."
+            rule_yaml = self._build_custom_rule_yaml(
+                name=f"Block Fileless {syscall} ({target_name})",
+                pattern=target_name or target or "memfd",
+                syscall=syscall,
+                severity="CRITICAL",
+                mitre_tag=mitre,
+            )
+        elif syscall == "io_uring_submit_req":
+            summary = (
+                f"Async `io_uring` syscall-evasion activity detected on `{comm}` (PID {pid}) targeting `{target}` "
+                f"along {chain_text}. Attackers submit file/network SQEs through `io_uring` to bypass traditional "
+                f"syscall tracepoints ({mitre}). Snapshot: {mem_info}."
+            )
+            narrative = [
+                f"Process `{comm}` (PID {pid}) queued an asynchronous submission queue entry (SQE).",
+                f"Kernel tracepoint `io_uring/io_uring_submit_req` captured `{target}`.",
+                f"Mapped to MITRE ATT&CK {mitre} at severity {severity}.",
+            ]
+            risk_score = max(base_score, 93)
+            justification = f"Async `io_uring` submission bypasses standard syscall sensors ({mitre})."
+            rule_yaml = self._build_custom_rule_yaml(
+                name="Alert on io_uring Async Bypass",
+                pattern="io_uring",
+                syscall="io_uring_submit_req",
+                severity="CRITICAL",
+                mitre_tag=mitre,
+            )
         else:
             pat = target_name or target or ".env"
             summary = (

@@ -185,3 +185,46 @@ def test_triage_heuristic_fallback_and_apply_yaml(tmp_path: Path, monkeypatch) -
     # Sanity check direct helper
     bl = generate_baseline_profile({"id": "s1", "command": "demo"}, events[:2])
     assert bl["seccomp_json"]["defaultAction"] == "SCMP_ACT_ERRNO"
+
+
+def test_discord_webhook_deep_links_and_env_template() -> None:
+    root = Path(__file__).resolve().parent.parent
+    assert (root / ".env.example").is_file()
+    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+    assert any(line.strip() == ".env" for line in gitignore.splitlines())
+
+    disp = WebhookDispatcher(
+        url="https://discord.com/api/webhooks/123456/secretToken99",
+        enabled=True,
+        dashboard_url="http://10.0.0.5:5050///",
+        load_env=False,
+    )
+    assert disp.get_status()["dashboard_url"] == "http://10.0.0.5:5050"
+
+    sample = {
+        "id": 77,
+        "session_id": "abc123def456",
+        "severity": "CRITICAL",
+        "pid": 41020,
+        "comm": "python3",
+        "syscall": "openat",
+        "target": "/app/.env",
+        "mitre_tag": "T1552.001 Credentials In Files",
+        "rule_matched": "sensitive_path_critical",
+        "rule_type": "single",
+        "reason": "Credential read",
+    }
+    payload = disp.build_payload(sample, containment="PAUSED (SIGSTOP)", provider="discord")
+    embed = payload["embeds"][0]
+    assert embed["url"] == "http://10.0.0.5:5050/?session=abc123def456&pid=41020"
+    qa_field = next(f for f in embed["fields"] if f["name"] == "Quick Actions")
+    assert (
+        qa_field["value"]
+        == "[Inspect Threat](http://10.0.0.5:5050/?session=abc123def456&event=77) • "
+        "[Run AI Triage](http://10.0.0.5:5050/?session=abc123def456&pid=41020&triage=1)"
+    )
+
+    # Test alert payload without session_id still links cleanly to dashboard_url
+    no_sid = disp.build_payload({"severity": "CRITICAL", "pid": 41020}, provider="discord", is_test=True)
+    assert no_sid["embeds"][0]["url"] == "http://10.0.0.5:5050"
+    assert "http://10.0.0.5:5050" in next(f for f in no_sid["embeds"][0]["fields"] if f["name"] == "Quick Actions")["value"]

@@ -275,6 +275,9 @@ export default function RulesTab({
                   <option value="execve">execve</option>
                   <option value="tcp_v4_connect">tcp_v4_connect</option>
                   <option value="unlinkat">unlinkat</option>
+                  <option value="memfd_create">memfd_create</option>
+                  <option value="execveat">execveat</option>
+                  <option value="io_uring_submit_req">io_uring_submit_req</option>
                 </select>
               </div>
               <div className="flex flex-col gap-1">

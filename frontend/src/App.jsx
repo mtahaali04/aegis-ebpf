@@ -312,7 +312,9 @@ export default function App() {
             />
           )}
 
-          {t.activeTab === "kernel" && <KernelTab kernelStatus={t.kernelStatus} />}
+          {t.activeTab === "kernel" && (
+            <KernelTab kernelStatus={t.kernelStatus} onUpdateKernelConfig={t.updateKernelConfig} />
+          )}
         </div>
       </div>
 

@@ -26,7 +26,7 @@ SEVERITY_RANK = {
     "CRITICAL": 2,
 }
 
-VALID_SYSCALLS = {"openat", "execve", "tcp_v4_connect", "unlinkat", "any"}
+VALID_SYSCALLS = {"openat", "execve", "tcp_v4_connect", "unlinkat", "memfd_create", "execveat", "io_uring_submit_req", "any"}
 VALID_SEVERITIES = {"INFO", "WARNING", "CRITICAL"}
 
 DEFAULT_MITRE = {
@@ -39,6 +39,8 @@ DEFAULT_MITRE = {
     "impact_encrypt": "T1486 Data Encrypted for Impact",
     "c2_protocol": "T1071 Application Layer Protocol",
     "file_deletion": "T1070.004 File Deletion",
+    "fileless_exec": "T1620 Reflective Code Loading (Fileless Execution)",
+    "iouring_evasion": "T1562.001 Impair Defenses (io_uring Async Evasion)",
 }
 
 
@@ -88,6 +90,18 @@ def format_raw_call(syscall: str, target: str, details: dict[str, Any]) -> str:
     if sc == "unlinkat":
         flags = details.get("flags", 0)
         return f'unlinkat(AT_FDCWD, "{target}", {flags})'
+    if sc == "memfd_create":
+        flags = details.get("flags", "MFD_CLOEXEC")
+        return f'memfd_create("{target}", {flags})'
+    if sc == "execveat":
+        fd = details.get("fd", "memfd")
+        flags = details.get("flags", "AT_EMPTY_PATH")
+        return f'execveat({fd}, "{target}", argv, envp, {flags})'
+    if sc == "io_uring_submit_req":
+        op = details.get("opcode", target or "IORING_OP_SQE")
+        return f'io_uring_submit_req(ring_fd, opcode={op}, target="{target}")'
+    if sc == "lsm_file_open":
+        return f'lsm_file_open("{target}") -> -EPERM'
     if sc == "exit":
         return f'exit_group(0) /* {target} */'
     return f'{syscall}("{target}")'
@@ -252,6 +266,44 @@ class RuleStore:
                 "pattern": "any unlinkat() call",
                 "severity": str(burst_cfg.get("single_delete_severity", "WARNING")).upper(),
                 "mitre_tag": self.mitre_map["file_deletion"],
+                "custom": False,
+            })
+
+            # Modern evasion detection rules (fileless RAM exec & io_uring async bypass)
+            rid_memfd = f"{pname}:fileless_memfd_exec"
+            self._rule_states[rid_memfd] = True
+            self._catalog.append({
+                "id": rid_memfd,
+                "profile": pname,
+                "name": "Fileless RAM Staging (memfd_create)",
+                "syscall": "memfd_create",
+                "pattern": "any memfd_create() anonymous FD allocation",
+                "severity": "CRITICAL",
+                "mitre_tag": self.mitre_map["fileless_exec"],
+                "custom": False,
+            })
+            rid_execveat = f"{pname}:fileless_execveat"
+            self._rule_states[rid_execveat] = True
+            self._catalog.append({
+                "id": rid_execveat,
+                "profile": pname,
+                "name": "Fileless FD Execution (execveat)",
+                "syscall": "execveat",
+                "pattern": "execveat(AT_EMPTY_PATH / memfd)",
+                "severity": "CRITICAL",
+                "mitre_tag": self.mitre_map["fileless_exec"],
+                "custom": False,
+            })
+            rid_iouring = f"{pname}:iouring_async_evasion"
+            self._rule_states[rid_iouring] = True
+            self._catalog.append({
+                "id": rid_iouring,
+                "profile": pname,
+                "name": "Async io_uring Syscall Evasion",
+                "syscall": "io_uring_submit_req",
+                "pattern": "io_uring SQE async submission",
+                "severity": "WARNING" if pname == "dev" else "CRITICAL",
+                "mitre_tag": self.mitre_map["iouring_evasion"],
                 "custom": False,
             })
 
@@ -852,7 +904,9 @@ class RuleEngine:
                 reason = f"Observed {syscall or category} activity"
                 mitre_tag = ""
 
-                if syscall == "openat" or category == "file":
+                if syscall in ("memfd_create", "execveat", "io_uring_submit_req") or category == "evasion":
+                    severity, risk_score, rule_matched, reason, mitre_tag = self._eval_evasion(syscall, target, details, cfg)
+                elif syscall == "openat" or category == "file":
                     severity, risk_score, rule_matched, reason, mitre_tag = self._eval_file(target, cfg)
                 elif syscall == "execve" or category == "process":
                     severity, risk_score, rule_matched, reason, mitre_tag = self._eval_process(target, details, cfg)
@@ -905,6 +959,18 @@ class RuleEngine:
                 enriched["stateful_rule_id"] = st_rule["id"]
                 enriched["stateful_rule_name"] = st_rule["name"]
 
+        blocked_in_kernel = bool(enriched.get("blocked_in_kernel", False))
+        block_method = str(enriched.get("block_method") or ("SIGSTOP" if blocked_in_kernel else "none"))
+        if blocked_in_kernel:
+            severity = "CRITICAL"
+            risk_score = max(risk_score, 95)
+
+        is_evasion = bool(
+            enriched.get("evasion", False)
+            or syscall in ("memfd_create", "execveat", "io_uring_submit_req")
+            or category == "evasion"
+        )
+
         enriched["severity"] = severity
         enriched["risk_score"] = risk_score
         enriched["rule_matched"] = rule_matched
@@ -914,10 +980,15 @@ class RuleEngine:
         enriched["mitre_tag"] = mitre_tag
         enriched["raw_call"] = raw_call
         enriched["policy_profile"] = self.profile_name
+        enriched["evasion"] = is_evasion
+        enriched["blocked_in_kernel"] = blocked_in_kernel
+        enriched["block_method"] = block_method
         return enriched
 
     @staticmethod
     def _infer_category(syscall: str) -> str:
+        if syscall in ("memfd_create", "execveat", "io_uring_submit_req"):
+            return "evasion"
         if syscall == "openat":
             return "file"
         if syscall in ("execve", "exit", "fork"):
@@ -927,6 +998,56 @@ class RuleEngine:
         if syscall == "unlinkat":
             return "delete"
         return "file"
+
+    def _eval_evasion(
+        self,
+        syscall: str,
+        target: str,
+        details: dict[str, Any],
+        cfg: dict[str, Any],
+    ) -> tuple[str, int, str, str, str]:
+        mitre_map = self.store.mitre_map
+        sc = (syscall or "").lower()
+        if sc == "memfd_create":
+            if not self._enabled("fileless_memfd_exec"):
+                return ("INFO", 15, "fileless_memfd_disabled", f"memfd_create('{target}') observed (rule disabled)", "")
+            return (
+                "CRITICAL",
+                95,
+                "fileless_memfd_exec",
+                f"Fileless in-memory file staging detected via memfd_create('{target}')",
+                mitre_map.get("fileless_exec", DEFAULT_MITRE["fileless_exec"]),
+            )
+        if sc == "execveat":
+            if not self._enabled("fileless_execveat"):
+                return ("INFO", 15, "fileless_execveat_disabled", f"execveat('{target}') observed (rule disabled)", "")
+            return (
+                "CRITICAL",
+                96,
+                "fileless_execveat",
+                f"Fileless payload execution attempted via execveat('{target}')",
+                mitre_map.get("fileless_exec", DEFAULT_MITRE["fileless_exec"]),
+            )
+        if sc == "io_uring_submit_req":
+            if not self._enabled("iouring_async_evasion"):
+                return ("INFO", 15, "iouring_disabled", f"io_uring submission observed (rule disabled)", "")
+            sev = "WARNING" if self.profile_name == "dev" else "CRITICAL"
+            score = 72 if sev == "WARNING" else 93
+            op = details.get("opcode") or target
+            return (
+                sev,
+                score,
+                "iouring_async_evasion",
+                f"Async io_uring syscall-evasion submission detected ({op})",
+                mitre_map.get("iouring_evasion", DEFAULT_MITRE["iouring_evasion"]),
+            )
+        return (
+            "CRITICAL",
+            94,
+            "evasion_detected",
+            f"Kernel evasion technique detected: {sc}({target})",
+            mitre_map.get("iouring_evasion", DEFAULT_MITRE["iouring_evasion"]),
+        )
 
     def _eval_file(self, target: str, cfg: dict[str, Any]) -> tuple[str, int, str, str, str]:
         paths_cfg = cfg.get("sensitive_paths", {})

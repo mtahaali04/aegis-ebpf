@@ -172,9 +172,13 @@ export function buildRawKernelLines(events) {
         e.syscall === "tcp_v4_connect" ? "kprobe:tcp_v4_connect" :
         e.syscall === "openat" ? "sys_enter_openat" :
         e.syscall === "execve" ? "sys_enter_execve" :
-        e.syscall === "unlinkat" ? "sys_enter_unlinkat" : e.syscall;
+        e.syscall === "unlinkat" ? "sys_enter_unlinkat" :
+        e.syscall === "memfd_create" ? "sys_enter_memfd_create" :
+        e.syscall === "execveat" ? "sys_enter_execveat" :
+        e.syscall === "io_uring_submit_req" ? "io_uring_submit_req" : e.syscall;
       const mitre = e.mitre_tag ? ` mitre="${e.mitre_tag}"` : "";
-      return `[${formatTime(e.timestamp)}] pid=${e.pid} ppid=${e.ppid} comm=${e.comm} hook=${hook} target=${e.target} risk=${e.severity}${mitre}`;
+      const blk = e.blocked_in_kernel ? ` blocked_in_kernel=1 method=${e.block_method || "SIGSTOP"}` : "";
+      return `[${formatTime(e.timestamp)}] pid=${e.pid} ppid=${e.ppid} comm=${e.comm} hook=${hook} target=${e.target} risk=${e.severity}${mitre}${blk}`;
     })
     .join("\n");
 }

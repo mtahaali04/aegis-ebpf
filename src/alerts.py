@@ -11,7 +11,14 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
+
+DEFAULT_DASHBOARD_URL = "http://127.0.0.1:5050"
+
+
+def _normalize_dashboard_url(raw: str | None) -> str:
+    clean = str(raw or "").strip().rstrip("/")
+    return clean if clean else DEFAULT_DASHBOARD_URL
 
 
 def load_dotenv_file(env_path: str | Path | None = None) -> None:
@@ -64,6 +71,7 @@ class WebhookDispatcher:
         self,
         url: str | None = None,
         enabled: bool | None = None,
+        dashboard_url: str | None = None,
         cooldown_seconds: float = 5.0,
         timeout: float = 5.0,
         load_env: bool = True,
@@ -73,6 +81,8 @@ class WebhookDispatcher:
         self._lock = threading.RLock()
         env_url = os.environ.get("AEGIS_WEBHOOK_URL", "").strip()
         self._url = (url if url is not None else env_url).strip()
+        env_dash = os.environ.get("AEGIS_DASHBOARD_URL", "").strip()
+        self._dashboard_url = _normalize_dashboard_url(dashboard_url if dashboard_url is not None else env_dash)
         if enabled is not None:
             self._enabled = bool(enabled)
         else:
@@ -93,6 +103,7 @@ class WebhookDispatcher:
         self,
         url: str | None = None,
         enabled: bool | None = None,
+        dashboard_url: str | None = None,
         cooldown_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Update webhook configuration at runtime without restarting the server."""
@@ -104,6 +115,8 @@ class WebhookDispatcher:
                     self._url = cleaned
             if enabled is not None:
                 self._enabled = bool(enabled)
+            if dashboard_url is not None:
+                self._dashboard_url = _normalize_dashboard_url(dashboard_url)
             if cooldown_seconds is not None:
                 self._cooldown_seconds = max(0.0, float(cooldown_seconds))
             return self.get_status()
@@ -115,6 +128,7 @@ class WebhookDispatcher:
                 "enabled": self._enabled,
                 "provider": detect_provider(self._url) if self._url else "none",
                 "masked_url": mask_webhook_url(self._url),
+                "dashboard_url": self._dashboard_url,
                 "cooldown_seconds": self._cooldown_seconds,
                 "stats": dict(self._stats),
             }
@@ -147,12 +161,28 @@ class WebhookDispatcher:
         color_int = 0xEF4444 if sev == "CRITICAL" else (0xF59E0B if sev == "WARNING" else 0x10B981)
         color_hex = "#EF4444" if sev == "CRITICAL" else ("#F59E0B" if sev == "WARNING" else "#10B981")
 
+        with self._lock:
+            base_url = self._dashboard_url
+        session_id = str(event.get("session_id") or "").strip()
+        event_id = event.get("id") if event.get("id") is not None else event.get("event_id")
+
+        if session_id:
+            s_q = quote(session_id, safe="")
+            embed_url = f"{base_url}/?session={s_q}&pid={pid}"
+            inspect_url = f"{base_url}/?session={s_q}&event={quote(str(event_id), safe='')}" if event_id is not None else embed_url
+            triage_url = f"{base_url}/?session={s_q}&pid={pid}&triage=1"
+            quick_actions = f"[Inspect Threat]({inspect_url}) • [Run AI Triage]({triage_url})"
+        else:
+            embed_url = base_url
+            quick_actions = f"[Open Dashboard]({base_url}) • [Inspect Threat]({base_url}/?pid={pid}) • [Run AI Triage]({base_url}/?pid={pid}&triage=1)"
+
         if prov == "discord":
             return {
                 "username": "AEGIS eBPF Guard",
                 "embeds": [
                     {
                         "title": title[:250],
+                        "url": embed_url,
                         "description": reason[:1024],
                         "color": color_int,
                         "fields": [
@@ -163,6 +193,7 @@ class WebhookDispatcher:
                             {"name": "MITRE ATT&CK", "value": mitre, "inline": True},
                             {"name": "Rule Type", "value": rule_type, "inline": True},
                             {"name": "Target", "value": f"`{target[:300]}`", "inline": False},
+                            {"name": "Quick Actions", "value": quick_actions, "inline": False},
                         ],
                         "footer": {"text": "AEGIS Autonomous eBPF Guard & Inspection System"},
                         "timestamp": ts,
@@ -171,6 +202,11 @@ class WebhookDispatcher:
             }
 
         if prov == "slack":
+            slack_actions = (
+                f"<{inspect_url}|Inspect Threat> • <{triage_url}|Run AI Triage>"
+                if session_id
+                else f"<{base_url}|Open Dashboard>"
+            )
             return {
                 "text": f"{title} | PID {pid} ({comm}) | {syscall} -> {target} | {containment}",
                 "attachments": [
@@ -199,7 +235,7 @@ class WebhookDispatcher:
                             {
                                 "type": "context",
                                 "elements": [
-                                    {"type": "mrkdwn", "text": f"AEGIS eBPF Telemetry · {ts}"},
+                                    {"type": "mrkdwn", "text": f"AEGIS eBPF Telemetry · {ts} · {slack_actions}"},
                                 ],
                             },
                         ],
@@ -210,6 +246,7 @@ class WebhookDispatcher:
         return {
             "source": "AEGIS",
             "title": title,
+            "dashboard_url": embed_url,
             "severity": sev,
             "pid": pid,
             "comm": comm,
@@ -281,7 +318,12 @@ class WebhookDispatcher:
         threading.Thread(target=_worker, name="aegis-webhook", daemon=True).start()
         return True
 
-    def send_test_alert(self) -> dict[str, Any]:
+    def send_test_alert(
+        self,
+        session_id: str | None = None,
+        event_id: int | None = None,
+        pid: int | None = None,
+    ) -> dict[str, Any]:
         """Send a synchronous sample alert to verify webhook connectivity safely."""
         with self._lock:
             url = self._url
@@ -293,9 +335,9 @@ class WebhookDispatcher:
                 "message": "No webhook URL configured. Enter a Discord or Slack webhook URL first.",
             }
         provider = detect_provider(url)
-        sample = {
+        sample: dict[str, Any] = {
             "severity": "CRITICAL",
-            "pid": 41020,
+            "pid": int(pid or 41020),
             "comm": "python3",
             "syscall": "openat",
             "target": "/home/analyst/.ssh/fake_id_rsa",
@@ -304,6 +346,10 @@ class WebhookDispatcher:
             "rule_type": "single",
             "reason": "Sample test alert from AEGIS Policy & Rule Studio.",
         }
+        if session_id:
+            sample["session_id"] = str(session_id)
+        if event_id is not None:
+            sample["id"] = int(event_id)
         payload = self.build_payload(sample, containment="TEST ALERT", provider=provider, is_test=True)
         ok, code, message = self._post_json(url, payload)
         with self._lock:
