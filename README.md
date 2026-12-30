@@ -1,67 +1,81 @@
 # AEGIS — Autonomous eBPF Guard & Inspection System
 
-> **AEGIS** (*Autonomous eBPF Guard & Inspection System*) is a real-time Linux kernel security, observability, and runtime containment platform powered by **eBPF (`libbpf` CO-RE + Ring Buffers, BCC fallback, and deterministic Mock Mode)** and a **React 19 + Vite + Tailwind CSS v4 + Framer Motion** command center. It traces processes at the syscall layer, detects **multi-step stateful attack chains** and **modern evasion techniques (`memfd_create`, `execveat`, `io_uring`)**, enforces **in-kernel blocking (`bpf_send_signal(SIGSTOP)` & optional `lsm/file_open`)**, dispatches **Discord/Slack webhook alerts with clickable deep-links**, and performs **AI / heuristic forensic triage with one-click rule authoring**.
+> **AEGIS** (*Autonomous eBPF Guard & Inspection System*) is a real-time Linux kernel security, observability, and runtime containment platform powered by **eBPF (`libbpf` CO-RE + Ring Buffers, BCC fallback, and deterministic Mock Mode)** and a **React 19 + Vite + Tailwind CSS v4 + Framer Motion** command center. It traces processes at the syscall layer, detects **multi-step stateful attack chains**, **canary tripwires**, **sensor tampering**, and **modern evasion techniques (`memfd_create`, `execveat`, `io_uring`)**, enforces **in-kernel blocking (`bpf_send_signal(SIGSTOP/SIGKILL)` & optional `lsm/file_open`)**, exports **SHA-256 forensic evidence bundles**, and performs **AI / heuristic forensic triage with one-click rule authoring**.
 
-![AEGIS Animated Walkthrough — Dark Carbon-Amber & Sky/Lilac Light Mode](docs/screenshots/aegis-demo.gif)
+![AEGIS Overview Command Center drilldown into Live System Topology](docs/screenshots/demo-overview-drilldown.gif)
+
+> **Mock Mode vs. Live Linux CO-RE Mode:** All screenshots and animated GIFs in this README were captured in deterministic **Mock Mode** on Windows (displaying simulated `Ubuntu Linux 6.8 MOCK` telemetry) so the full workflow is reproducible without root privileges. Full kernel-level tracing, `BPF_MAP_TYPE_RINGBUF` streaming, `unlink_burst` ransomware detection, `bpf_send_signal`, and optional `lsm/file_open` enforcement execute natively on Linux via the compiled `libbpf` CO-RE agent (`src/kernel/core/`).
+
+---
+
+## Live Demo GIFs
+
+### 1. Executive Overview → Scenario A Drilldown
+Launches **A · Credential Stealer** (`strict` profile) with **`In-Kernel SIGKILL`** armed, showing real-time escalation from *System Nominal* to *Active Threat Detected — 1 critical chain flagged*, then drills straight into **Monitor** with `python3` red **`KILLED`**, `sh`/`echo` green **`RUNNING`**, and `fake_id_rsa` crimson dashed **`BLOCKED`**.
+
+![AEGIS Overview to Monitor drilldown GIF](docs/screenshots/demo-overview-drilldown.gif)
+
+### 2. Ransomware Burst Halted Early by In-Kernel `SIGKILL`
+Switches to **Ransomware Watch** (`ransomware_watch`) with **`In-Kernel SIGKILL`** ON and runs **B · Ransomware Burst**. The `unlink_burst` policy triggers at deletion #3 (`doc_03.pdf`, `7 / 7` events), terminating `python3` in kernel space instead of letting it wipe 20+ files.
+
+![AEGIS Ransomware Burst halted early by In-Kernel SIGKILL](docs/screenshots/demo-ransomware-containment.gif)
+
+### 3. 5-Tab Workspace Navigation & Dual-Theme Parity
+Smoothly navigates across **Overview**, **Monitor**, **Analytics**, **Rules**, and **Kernel**, then toggles between **Dark Carbon-Amber Mode** (`#141414` / `#F59E0B`) and **Light Mode** (`Sky Blue / Lilac / Electric Blue`).
+
+![AEGIS 5-tab navigation and Dark/Light theme toggle GIF](docs/screenshots/demo-navigation-themes.gif)
 
 ---
 
 ## Screenshots
 
-| Live Monitor — Dark Carbon-Amber Mode (Scenario A) | Live Monitor — Sky/Lilac/Electric Blue Light Mode |
+| Overview Command Center — Dark Carbon-Amber Mode | Overview Command Center — Sky/Lilac Light Mode |
 | :---: | :---: |
-| ![AEGIS Live Monitor — Dark Carbon-Amber Mode](docs/screenshots/live-monitor-dark.png) | ![AEGIS Live Monitor — Sky/Lilac Light Mode](docs/screenshots/live-monitor-light.png) |
+| ![AEGIS Overview Command Center in Dark Mode](docs/screenshots/overview-dark.png) | ![AEGIS Overview Command Center in Light Mode](docs/screenshots/overview-light.png) |
 
-| Auto-Freeze Containment Modal (`SIGSTOP` + Border Beam) | AI / Heuristic Forensic Triage Drawer (Sticky Actions) |
+| Monitor — Topology, Per-Edge `BLOCKED` & Forensics | Monitor — Ransomware Burst Halted (`doc_03.pdf`) |
 | :---: | :---: |
-| ![AEGIS Auto-Freeze Containment Modal](docs/screenshots/auto-freeze-modal.png) | ![AEGIS Forensic Triage Drawer](docs/screenshots/triage-drawer.png) |
+| ![AEGIS Live Monitor with Scenario A topology and forensics](docs/screenshots/live-monitor-dark.png) | ![AEGIS Monitor showing Ransomware Burst halted at doc_03.pdf](docs/screenshots/monitor-ransomware-halted.png) |
 
-| `io_uring` Evasion & In-Kernel Blocking (`+N` Badge Pills) | eBPF Kernel Inspector (CO-RE Maps & Live Toggles) |
+| Analytics & Session Diff (Live Telemetry Charts) | Policy & Rule Studio (38 Rules & Custom Watch Rule) |
 | :---: | :---: |
-| ![AEGIS io_uring Evasion and In-Kernel Blocking](docs/screenshots/evasion-iouring-light.png) | ![AEGIS eBPF Kernel Inspector](docs/screenshots/kernel-inspector.png) |
+| ![AEGIS Analytics Live Charts and Session Diff](docs/screenshots/analytics-diff.png) | ![AEGIS Policy and Rule Studio with 38 active rules](docs/screenshots/rules-studio.png) |
 
-| Policy & Rule Studio (Stateful Rules & Live Toggles) | Analytics, Session Diff & Baseline Profile Generator |
-| :---: | :---: |
-| ![AEGIS Policy & Rule Studio](docs/screenshots/rules-studio.png) | ![AEGIS Analytics and Baseline Profile Generator](docs/screenshots/analytics-diff.png) |
+| eBPF Kernel Inspector (CO-RE Maps, Benchmark & Watchdog) |
+| :---: |
+| ![AEGIS eBPF Kernel Inspector with benchmark and tracked PIDs](docs/screenshots/kernel-inspector.png) |
 
 ---
 
-## What's New Across Phases 1–3
+## Capabilities (Phases 1–5)
 
-### Phase 1 — Intelligence & Automation
-- **Stateful Multi-Step Policies (`src/rules.py`, `src/rules.yaml`):** Per-PID and process-tree sliding-window sequence correlation with 5 built-in chains:
-  - `stateful_credential_exfiltration` (`T1552 → T1041`)
-  - `stateful_ransomware_staging_wipe` (`T1486`, 3+ `unlinkat` calls in 8s)
-  - `stateful_reverse_shell_chain` (`T1059.004 → T1071`)
-  - `stateful_fileless_ram_execution` (`T1620`, `memfd_create` → `execveat`)
-  - `stateful_iouring_stealth_exfil` (`T1562.001 → T1041`)
-- **Auto-Generated Least-Privilege Baseline Profiles:** Convert any clean session into both a hot-reloadable **AEGIS Baseline YAML** allowlist (flags future deviations) and a **Linux Seccomp JSON** (`SCMP_ACT_ERRNO` default-deny) profile.
-- **Real-Time Webhook Alerts with Clickable Deep-Links (`src/alerts.py`):** Non-blocking, rate-limited (5s cooldown per rule+PID) Discord & Slack alerts with clickable embed title links and **Quick Actions** (`[Inspect Threat]`, `[Run AI Triage]`) pointing straight to `/?session=...&event=...`, `/?session=...&pid=...&triage=1`.
-- **AI Forensic Triage & One-Click Rule Authoring (`src/triage.py`):** Powered by `GEMINI_API_KEY` (default **`gemini-3.8-flash`**, overridable via `GEMINI_MODEL`, with automatic fallback `gemini-3.8-flash → gemini-flash-latest → gemini-flash-lite-latest`) or `OPENAI_API_KEY`, plus a deterministic **offline heuristic analyzer** fallback. Generates executive summaries, attack narratives, risk scores (`0–100`), and ready-to-apply YAML rules with **One-Click Apply Rule**.
+### Phase 5 — Executive Overview Command Center
+- **Default `Overview` Landing Tab (`OverviewTab.jsx`):** Calm 12-column Bento command center presenting **Host Telemetry**, **Protection Status** (`eBPF CO-RE Sensor`, `In-Kernel SIGKILL`, `Canary Tripwires`, `Anti-Tamper Watchdog`), **Findings** (highest-severity threat, MITRE tag, Risk score, `Trace Blast Radius`), **Just Happened** live activity feed, and **Session Forensics** (**Causal Chain Preview**, `Processes`, `Files & Sockets`, deduplicated unique-PID `Blocked / Killed` counter, `Time-Travel Replay`, `Evidence Bundle (.zip)`).
+- **Dynamic Hero Posture Strip:** Quiet nominal state (*System Nominal*) shifting to Amber/Crimson strictly on active threat, canary trip, or tamper events, with a deduplicated critical-chain count (`1 critical chain flagged` rather than raw row inflation).
+- **Single-Click Drilldown:** Clicking any finding or `Inspect Active Threat →` switches directly to **Monitor** focused on the relevant PID/event.
+- **Per-Edge `BLOCKED` Attribution:** Only edges/events that actually matched a blocking, `in_kernel_killed`, canary-trip, or tamper action render crimson dashed **`BLOCKED`** styling (`prefs.json` stays amber with no `BLOCKED` badge).
 
-### Phase 2 — Production `libbpf` CO-RE Kernel Engine
-- **Self-Contained CO-RE C Agent (`src/kernel/core/`):** `aegis_common.h`, `aegis.bpf.c`, `aegis_agent.c`, and `Makefile` using `vmlinux.h` BTF portability and **`BPF_MAP_TYPE_RINGBUF`** (`rb`) for strictly ordered, low-overhead streaming.
-- **In-Kernel Filtering Maps & Per-CPU Counters:** `ignored_pids`, `filter_config` (live runtime toggle), bounded noise-path suppression (`/usr/lib/`, `/lib/`, `/lib64/`, `/etc/ld.so.cache`) *before* `bpf_ringbuf_reserve()`, and `BPF_MAP_TYPE_PERCPU_ARRAY` `kernel_stats`.
-- **In-Kernel Blocking (Zero TOCTOU):** Calls `bpf_send_signal(SIGSTOP)` directly in kernel probes when enabled, plus an optional **`SEC("lsm/file_open")`** hook returning `-EPERM` (automatically enabled *only* when `/sys/kernel/security/lsm` contains `bpf`).
-- **Modern Evasion Probes:** Hooks `sys_enter_memfd_create` / `sys_enter_execveat` (**T1620** fileless RAM execution) and `io_uring_submit_req` (**T1562.001** async syscall bypass).
-- **Tri-Engine Auto-Selection (`src/collector.py`):** `(1) libbpf-core` (compiled `aegis-agent` subprocess streaming JSON lines + live `stdin` BPF map commands) → `(2) bcc` fallback → `(3) mock` mode on Windows/macOS/non-root hosts.
-- **5 Built-In Safe Attack Scenarios (`demo/`):**
-  - **A · Credential Stealer** (`demo/fake_calculator.py`)
-  - **B · Ransomware Burst** (`demo/ransomware_sim.py`)
-  - **C · Reverse Shell Backdoor** (`demo/revshell_sim.py`)
-  - **D · Fileless Malware** (`demo/fileless_sim.py` — `memfd_create` + `execveat`)
-  - **E · `io_uring` Stealth Exfiltration** (`demo/iouring_sim.py`)
-  - **0 · Clean Calculator Baseline**
+### Phase 4 & 4.5 — Containment Cleanup, Replay, Canaries, Watchdog & Tour
+- **Single-Source Containment Bar (`Event Forensics`):** Removed duplicate kill/pause buttons from the topology header; **Event Forensics** is the sole containment bar featuring **`Freeze` / `Resume`** (`SIGSTOP`/`SIGCONT`), a **`600ms Hold-to-Kill`** safety button (`HoldToKillButton.jsx`), and **`Analyze Threat`**.
+- **Canary / Honeypot Tripwires (`src/canary.py`):** Deploys zero-false-positive decoy credential files (`/tmp/.aegis_canary_id_rsa`, `/tmp/.aegis_canary_aws_creds` on Linux; simulated parity in Mock Mode). Any `openat`/`unlinkat` immediately fires `CRITICAL` (`CANARY TRIPPED`, risk `100`, `T1552`/`T1486`), dispatches webhook alerts, and honors `In-Kernel SIGKILL`.
+- **Time-Travel Attack Replay (`FlightRecorder.jsx`):** Frame-by-frame debugger with **Step Back (`<`)**, **Play / Pause**, **Step Forward (`>`)**, timeline scrubber, playback speeds (`0.5x`, `1x`, `2x`), and **Return to Live**, deriving topology & inspector state at event *k* of *N* via memoized selectors.
+- **Anti-Tamper Watchdog (`src/watchdog.py`):** Monitors `/proc/<aegis_pid>` inspection and unauthorized signals against AEGIS PIDs plus runtime SHA-256 integrity checks on `rules.yaml`. Supports simulated tamper testing (`POST /api/watchdog/simulate-tamper`).
+- **5-Step Guided Walkthrough (`▷ Tour`, `GuidedTour.jsx`):** GPU-composited spotlight tour stepping through Event Stream, Live System Topology, Event Forensics & Containment, Time-Travel Flight Recorder, and Kernel Inspector.
+- **Live Host Health Pill (`src/host_health.py`, `/api/host/health`):** Polls OS release, CPU, RAM, and uptime every 5s. Mock Mode displays a consistent **`Ubuntu Linux 6.8 MOCK`** chip across both `Overview` and `Kernel`.
+- **Responsive Header & Cache Safety:** `TopHeader.jsx` fits cleanly at `1280×720`, `1440×900`, and `1920×1080` with zero clipping of `AUTO-FREEZE` or `▷ Tour`. Flask returns `Cache-Control: no-cache, no-store, must-revalidate` for `index.html` while keeping hashed `/assets/*` cacheable.
 
-### Phase 3 — Dual-Theme UI/UX & Visual Overhaul
-- **Dual-Theme Parity:**
-  - **Dark Carbon-Amber Mode (Default):** `#141414` charcoal/carbon panels with `#F59E0B` Tactical Amber accents; crimson/amber glows reserved strictly for `CRITICAL`, `EVASION`, and `IN-KERNEL BLOCKED` states (*Von Restorff Effect*).
-  - **Luminous Light Mode:** Crisp white → sky blue (`#E0F2FE`) → soft lilac (`#EDE9FE`) gradient canvas, frosted glassmorphic white cards (`backdrop-filter: blur(12px)`), Electric Blue (`#2563EB`) interactive accents, and deep-slate (`#0F172A`) WCAG AA typography.
-- **Applied UX Laws:**
-  - **Hick's Law:** Balanced single-row `1440×900` top command bar; multi-tag Event Stream rows show **1 highest-priority inline badge** (`BLOCKED` / `EVASION` / `STATEFUL CHAIN`) + compact **`+N`** pill with full tooltip so `TARGET` stays readable.
-  - **Fitts's Law:** Sticky top **Incident Action Bar** inside **Event Forensics** (`Freeze`, `Kill`, `Analyze Threat`) and **Triage Drawer** (`Close`, `One-Click Apply Rule`), plus enlarged **Containment Modal** response buttons (`h-[38px]`).
-  - **Auto-Fit Non-Intersecting Live System Topology:** DFS-ordered indented process lineage, collision-free `routeEdge()` routing, `DIR BURST` aggregation, exact bounding-box `viewBox` auto-fit (all 4 processes + 7 Scenario A resources visible at `1440×900`), non-passive `{ passive: false }` wheel zoom, click-drag pan, and crisp Light Mode dimmed nodes.
-  - **Polish & Accessibility:** Skeleton loading states in AI Triage, zero scroll jumps on Baseline Generate/Apply, deep-link URL auto-loading (`?session=`, `?event=`, `?pid=`, `?triage=1`), explicit `id`/`name`/`<label htmlFor>` across every form control, and `0` console/passive/a11y warnings.
+### Phase 3.5 — In-Kernel `SIGKILL`, Evidence Bundles & Overhead Benchmark
+- **Synchronous In-Kernel `SIGKILL` (`bpf_send_signal(9)`):** Optional live-toggleable `in_kernel_kill` mode in `filter_config` that terminates violating PIDs directly in kernel space and tags events `IN-KERNEL KILLED`. Backed in CO-RE C by the **`unlink_burst`** per-PID sliding-window map (halts ransomware bursts at deletion #3) and protected credential signatures (including `.kdbx` vaults, `/etc/shadow`, and `memfd_create` fileless execution).
+- **One-Click Forensic Evidence Bundle (`GET /api/sessions/<id>/bundle`):** Streams an in-memory `.zip` containing `incident_report.html`, `telemetry.json`, `triage_and_policy.yaml`, and **`MANIFEST.sha256`** for Chain of Custody verification.
+- **Built-In eBPF Overhead Benchmark (`src/benchmark.py`, `POST /api/benchmark/run`):** Compares **Baseline (No Agent)**, **Userspace Filtering**, and **In-Kernel eBPF Map Filtering** with throughput, latency delta, noise drop %, and speedup (`18.15x faster` in Mock Mode simulation).
+
+### Phases 1–3 — Intelligence, CO-RE Engine & Dual-Theme UI
+- **Stateful Multi-Step Policies (`src/rules.py`, `src/rules.yaml`):** 38 rules across `Strict`, `Dev`, and `Ransomware Watch` including 5 built-in behavioral chains (`stateful_credential_exfiltration`, `stateful_ransomware_staging_wipe`, `stateful_reverse_shell_chain`, `stateful_fileless_ram_execution`, `stateful_iouring_stealth_exfil`).
+- **Auto-Generated Least-Privilege Baseline Profiles (`Rules` tab):** Exports **AEGIS Baseline YAML** (hot-reloadable allowlist) and **Linux Seccomp JSON** (`SCMP_ACT_ERRNO` default-deny) from any clean session.
+- **Webhook Alerts with Clickable Deep-Links (`src/alerts.py`):** Non-blocking, rate-limited Discord & Slack notifications linking directly to `/?session=<id>&event=<event_id>` and `/?session=<id>&pid=<pid>&triage=1`.
+- **AI Forensic Triage & One-Click Rule Authoring (`src/triage.py`):** Supports `GEMINI_API_KEY` (`gemini-3.8-flash` default, overridable via `GEMINI_MODEL`) or `OPENAI_API_KEY` with a deterministic offline heuristic fallback.
+- **Production `libbpf` CO-RE Agent (`src/kernel/core/`):** Ring Buffer streaming (`BPF_MAP_TYPE_RINGBUF`), `ignored_pids`, `filter_config`, `kernel_stats` per-CPU counters, `blocked_targets`, `unlink_burst`, `memfd_create`/`execveat`/`io_uring` probes, and optional `SEC("lsm/file_open")` hook.
+- **5 Safe Attack Scenarios (`demo/`):** `A · Credential Stealer`, `B · Ransomware Burst`, `C · Reverse Shell Backdoor`, `D · Fileless Malware`, `E · io_uring Stealth`, plus `0 · Clean Calculator Baseline`.
 
 ---
 
@@ -74,32 +88,37 @@ xray-vision/
 │   │   ├── probes.c             # BCC fallback eBPF C probes (BPF_PERCPU_ARRAY, BPF_PERF_OUTPUT)
 │   │   └── core/                # Production libbpf CO-RE Ring Buffer C agent
 │   │       ├── aegis_common.h   # Shared structs, event IDs & block method enums
-│   │       ├── aegis.bpf.c      # Ringbuf, filtering maps, SIGSTOP/LSM, memfd/execveat/io_uring probes
+│   │       ├── aegis.bpf.c      # Ringbuf, filtering, unlink_burst, SIGSTOP/SIGKILL/LSM & evasion probes
 │   │       ├── aegis_agent.c    # Userspace skeleton loader, JSON stdout stream, stdin map control
 │   │       └── Makefile         # vmlinux, bpf, skel, aegis-agent build targets
 │   ├── alerts.py                # Non-blocking Discord/Slack webhook dispatcher + deep-link embeds
-│   ├── triage.py                # Gemini/OpenAI AI forensic triage + offline heuristic fallback
+│   ├── benchmark.py             # Built-in eBPF overhead benchmark (Linux openat / Mock micro-bench)
+│   ├── canary.py                # Zero-false-positive honeypot canary tripwires manager
+│   ├── cli.py                   # CLI entrypoint (run, attach, ui, report)
 │   ├── collector.py             # Tri-engine collector (libbpf-core -> bcc -> mock) + Scenarios A–E/0
-│   ├── rules.py                 # Risk scoring, stateful sequence engine, baseline generator, RuleStore
-│   ├── rules.yaml               # Built-in policies, MITRE map & 5 stateful behavioral chains
-│   ├── db.py                    # SQLite WAL flight recorder, session diff & print-ready HTML export
 │   ├── controller.py            # Process signal control (SIGSTOP/SIGCONT/SIGKILL) & /proc inspector
-│   ├── server.py                # Flask + Flask-SocketIO API & SPA static server (frontend/dist/)
-│   └── cli.py                   # CLI entrypoint (run, attach, ui, report)
+│   ├── db.py                    # SQLite WAL flight recorder, session diff & print-ready HTML export
+│   ├── host_health.py           # Live OS release, CPU, RAM & uptime sampler (/api/host/health)
+│   ├── rules.py                 # Risk scoring, stateful sequence engine, baseline generator, RuleStore
+│   ├── rules.yaml               # Built-in policies (38 rules), MITRE map & 5 stateful chains
+│   ├── server.py                # Flask + Flask-SocketIO API, bundle zip & SPA server (no-cache index)
+│   ├── triage.py                # Gemini/OpenAI AI forensic triage + offline heuristic fallback
+│   └── watchdog.py              # Anti-tamper watchdog (AEGIS PID + rules.yaml SHA-256 guard)
 ├── frontend/
 │   ├── package.json             # React 19, Vite 6, Tailwind CSS v4, Framer Motion, Lucide, Socket.IO
 │   ├── vite.config.js           # Dev proxy (/api, /socket.io -> :5050) & dist build config
 │   ├── src/
-│   │   ├── index.css            # Dual-theme tokens, Border Beam, Living Status Orb, skeletons, radar
+│   │   ├── index.css            # Dual-theme tokens, Border Beam, Living Status Orb, GPU motion
 │   │   ├── lib/telemetry.js     # Pure filtering, kill-chain, execution-chain & raw kernel helpers
 │   │   ├── hooks/useAegisTelemetry.js  # Batched Socket.IO hook, deep-link loader & unified state
-│   │   └── components/          # NavRail, TopHeader, TelemetryRibbon, EventStream, LiveTopology,
-│   │                            # FlightRecorder, AnalyticsTab, RulesTab, KernelTab, FreezeModal, TriageDrawer
+│   │   └── components/          # NavRail, TopHeader, OverviewTab, TelemetryRibbon, EventStream,
+│   │                            # LiveTopology, FlightRecorder, HoldToKillButton, GuidedTour,
+│   │                            # AnalyticsTab, RulesTab, KernelTab, FreezeModal, TriageDrawer
 │   └── dist/                    # Prebuilt production bundle served directly by Flask
 ├── demo/                        # Safe simulators (fake_calculator, ransomware_sim, revshell_sim,
 │                                # fileless_sim, iouring_sim)
-├── tests/                       # pytest suite (32 tests: rules, DB, intelligence, core kernel, server)
-├── docs/screenshots/            # Verified UI screenshots & animated demo GIF
+├── tests/                       # pytest suite (53 tests across rules, DB, Phases 1–5 & server)
+├── docs/screenshots/            # Verified Phase 5 PNG screenshots & 3 looping demo GIFs
 ├── .env.example                 # Safe committed template for secrets & dashboard deep-link URL
 ├── requirements.txt
 └── ARCHITECTURE.md
@@ -135,6 +154,8 @@ python -m src.cli ui --host 127.0.0.1 --port 5050 --mock
 Open **`http://127.0.0.1:5050`**.
 
 ### 3. Build & Run Production `libbpf` CO-RE Agent on Ubuntu Linux
+> **Ubuntu VM Kernel Rebuild Note:** After pulling or merging `v2.1-motion-and-kernel`, recompile the CO-RE eBPF object with `cd src/kernel/core && make` before launching in Live eBPF Mode—`src/kernel/core/aegis.bpf.c` was updated with the **`unlink_burst`** per-PID ransomware sliding-window map and `.kdbx` vault protection.
+
 ```bash
 # Install kernel BTF & libbpf toolchain (+ optional BCC fallback)
 sudo apt install -y clang llvm libbpf-dev libelf-dev zlib1g-dev linux-tools-common \
@@ -165,11 +186,11 @@ npm run build    # Rebuilds frontend/dist/ served by Flask
 
 ## 5-Minute Live Presentation Demo Script
 
-1. **0:00 – 0:45 | Command Center & Dual Themes:** Open `http://127.0.0.1:5050` in **Dark Carbon-Amber** mode; highlight the Living Status Orb, single-row `CMD/PID` bar, and docked Flight Recorder. Toggle to **Sky/Lilac/Electric Blue Light Mode** in the left rail.
-2. **0:45 – 1:45 | Scenario A (`0.5x`) + Auto-Fit Topology:** Select **`A · Credential Stealer`**, click **Run**. Watch the Kill-Chain Stepper (`01` → `04`), Border Beam KPI, and auto-fitted 4-process + 7-resource topology animate with zero overlap. Click any row to inspect sticky **Event Forensics** (`Freeze` / `Kill` / `Analyze Threat`) and **`/proc` PCB & FDs**.
-3. **1:45 – 2:45 | AI Triage & One-Click Rule Authoring:** Click **`Analyze Threat`** to open the slide-over Triage Drawer (live Gemini or offline heuristic), review the narrative & YAML, and click **`One-Click Apply Rule`** in the sticky top bar.
-4. **2:45 – 3:45 | Auto-Freeze Containment (`SIGSTOP`):** Enable **`AUTO-FREEZE`**, run **`B · Ransomware Burst`**, showcase the frosted-glass Border Beam modal (`Analyze Threat`, `SIGKILL`, `SIGCONT`), then click **`Resume & Allow (SIGCONT)`**.
-5. **3:45 – 5:00 | Evasion (`io_uring`), CO-RE Kernel Inspector, Baseline & Webhook Deep-Links:** Open **Kernel**, toggle **`In-Kernel Blocking (SIGSTOP/LSM)`** ON, run **`E · io_uring Stealth`** to show `BLOCKED +1`/`+2` pills and `In-Kernel Blocks` counters. Open **Analytics** to generate an allowlist YAML + Seccomp JSON baseline, and **Rules** to showcase stateful chains & Discord deep-link webhook test alerts.
+1. **0:00 – 0:45 | Executive Overview & Dual Themes:** Open `http://127.0.0.1:5050` on the **Overview** tab (*System Nominal*). Run **`▷ Tour`** briefly or toggle between **Dark Carbon-Amber** and **Sky/Lilac Light Mode**. Point out the live **Host Health Pill**, **Protection Status**, and **In-Kernel SIGKILL** switch.
+2. **0:45 – 1:45 | Scenario A Drilldown & Per-Edge Containment:** Ensure **`In-Kernel SIGKILL`** is ON, select **`Strict`** + **`A · Credential Stealer`**, and click **`Run`**. Watch the Hero Posture Strip escalate to *Active Threat Detected — 1 critical chain flagged* (`Blocked / Killed: 1`). Click **`Inspect Active Threat →`** to jump into **Monitor**: `python3` is red **`KILLED`**, `sh`/`echo` stay green **`RUNNING`**, `fake_id_rsa` is crimson dashed **`BLOCKED`**, and `prefs.json` stays amber with no `BLOCKED` badge.
+3. **1:45 – 2:45 | Ransomware Halted Early & Time-Travel Replay:** Switch Policy to **`Ransomware`**, run **`B · Ransomware Burst`**, and show the burst halted at **`doc_03.pdf`** (`7 / 7` events, `T1486`, `3-step stateful chain`). Use the bottom **Flight Recorder** (`<`, Play/Pause, `>`, scrubber) to replay the attack frame-by-frame.
+4. **2:45 – 3:45 | AI Triage, Hold-to-Kill & Evidence Bundle:** Click **`Analyze Threat`** in the single-source Event Forensics bar to open AI/heuristic triage and **One-Click Apply Rule**. Download **`Evidence (.zip)`** and note the included `MANIFEST.sha256`.
+5. **3:45 – 5:00 | Rules, Canaries, Watchdog & Kernel Benchmark:** Open **Analytics** (live charts & Session Diff), **Rules** (38 rules, Custom Watch Rule, **Generate Baseline Profile** YAML/Seccomp), and **Kernel** (run **`Run Benchmark`**, test **`Simulate Tamper`** in the Anti-Tamper Watchdog, and show active hooks + `tracked_pids` map).
 
 ---
 
@@ -178,6 +199,7 @@ npm run build    # Rebuilds frontend/dist/ served by Flask
 | Endpoint | Description |
 |---|---|
 | `GET /api/health` | Status, version (`3.0`), `mode` (`ebpf`/`mock`), `engine` (`libbpf-core`/`bcc`/`mock`) |
+| `GET /api/host/health` | Live OS release, CPU load, memory usage, uptime, and `mock` indicator |
 | `GET /api/profiles` | Available YAML profiles (`strict`, `dev`, `ransomware_watch`) |
 | `GET /api/scenarios` | Built-in simulation scenarios (`A`–`E`) |
 | `POST /api/session/start` | Launch command, attach PID, or run scenario (`speed`, `auto_freeze`) |
@@ -186,20 +208,24 @@ npm run build    # Rebuilds frontend/dist/ served by Flask
 | `POST /api/session/<id>/speed` | Update playback speed (`0.25`–`4.0`) |
 | `POST /api/process/<pid>/<action>` | Send `pause` (`SIGSTOP`), `resume` (`SIGCONT`), or `kill` (`SIGKILL`) |
 | `GET /api/process/<pid>/internals` | Live `/proc/<pid>` or simulated PCB & open FD metadata |
-| `GET /api/sessions` · `GET /api/sessions/<id>/events` | List sessions & retrieve replay events |
+| `GET /api/sessions` · `GET /api/sessions/<id>/events` | List sessions & retrieve ordered replay events |
 | `GET /api/sessions/diff` | Compare two sessions or `?preset=clean_vs_infected` |
 | `POST /api/sessions/<id>/generate-profile` | Generate AEGIS Baseline YAML & Linux Seccomp JSON |
 | `GET /api/policies/baseline` · `POST /api/policies/apply-baseline` | Inspect or hot-reload generated baseline allowlist |
 | `GET /api/sessions/<id>/export` | Export standalone print-ready HTML or JSON forensic report |
+| `GET /api/sessions/<id>/bundle` | Download `.zip` Evidence Bundle (`incident_report.html`, `telemetry.json`, `triage_and_policy.yaml`, `MANIFEST.sha256`) |
 | `GET /api/rules` · `POST /api/rules/toggle` · `POST /api/rules/add` · `POST /api/rules/apply-yaml` | Live Policy & Rule Studio + YAML hot-reload |
+| `GET /api/canaries` · `POST /api/canaries/toggle` · `POST /api/canaries/simulate` | Arm/disarm Canary Tripwires and simulate canary hits |
+| `GET /api/watchdog/status` · `POST /api/watchdog/simulate-tamper` · `POST /api/watchdog/ack` | Anti-Tamper Watchdog status, tamper simulation & acknowledgement |
 | `GET /api/settings/webhook` · `POST /api/settings/webhook` · `POST /api/settings/webhook/test` | Discord/Slack webhook configuration, deep-link base URL & test alert |
 | `POST /api/triage` | AI forensic triage (Gemini/OpenAI + heuristic fallback) & YAML rule authoring |
-| `GET /api/kernel/status` · `POST /api/kernel/config` | Engine, LSM status, hook hits, ringbuf counters, `tracked_pids`, live filter/block toggles |
+| `GET /api/kernel/status` · `POST /api/kernel/config` | Engine, LSM status, hook hits, ringbuf counters, `tracked_pids`, live filter/block/kill toggles |
+| `POST /api/benchmark/run` | Run repeatable overhead benchmark (Baseline vs. Userspace vs. In-Kernel eBPF Map) |
 
 **Deep-Link URL Params:** `/?session=<id>`, `/?session=<id>&event=<event_id>`, `/?session=<id>&pid=<pid>&triage=1`
 
 **Socket.IO Events:**
-- Server → Client: `server_status`, `session_started`, `telemetry_event`, `FREEZE_PROMPT`, `process_state`, `rules_updated`, `kernel_config_updated`, `kernel_stats_updated`, `session_completed`
+- Server → Client: `server_status`, `session_started`, `telemetry_event`, `FREEZE_PROMPT`, `process_state`, `rules_updated`, `kernel_config_updated`, `kernel_stats_updated`, `canaries_updated`, `sensor_tamper`, `sensor_tamper_cleared`, `session_completed`
 - Client → Server: `freeze_decision`
 
 ---
@@ -207,8 +233,8 @@ npm run build    # Rebuilds frontend/dist/ served by Flask
 ## Testing & Verification
 
 ```bash
-# Full backend, stateful rules, baseline, webhook deep-links, Gemini fallback, CO-RE parser & API suite
-python -m pytest -v          # 32 passed
+# Full backend, stateful rules, baseline, canaries, watchdog, benchmark, bundle, deep-links, CO-RE & API suite
+python -m pytest -v          # 53 passed
 
 # Production React frontend build
 cd frontend && npm run build
