@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Sparkles } from "lucide-react";
+import { ScanSearch } from "lucide-react";
+import HoldToKillButton from "./HoldToKillButton";
 
 export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat }) {
   const killBtnRef = useRef(null);
@@ -52,10 +53,10 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
           onKeyDown={handleKeyDown}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 12 }}
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 8 }}
-            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="border-beam w-full max-w-[580px] p-6"
             style={{
               background: "var(--modal-bg)",
@@ -157,22 +158,17 @@ export default function FreezeModal({ activeFreeze, onDecision, onAnalyzeThreat 
                   color: "var(--accent)",
                 }}
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <ScanSearch className="w-3.5 h-3.5" />
                 Analyze Threat
               </button>
               <div className="flex items-center gap-2.5 flex-wrap">
-                <button
-                  ref={killBtnRef}
-                  type="button"
-                  onClick={() => onDecision("kill")}
-                  className="h-[38px] px-4 rounded text-[12px] font-bold text-white cursor-pointer transition-all hover:brightness-110"
-                  style={{
-                    background: "#EF4444",
-                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 16px rgba(239,68,68,0.35)",
-                  }}
-                >
-                  Kill Process (SIGKILL)
-                </button>
+                <HoldToKillButton
+                  variant="solid"
+                  buttonRef={killBtnRef}
+                  onConfirm={() => onDecision("kill")}
+                  label="Hold to Kill (SIGKILL)"
+                  title="Press and hold for 600ms to terminate offending process (SIGKILL)"
+                />
                 <button
                   ref={resumeBtnRef}
                   type="button"

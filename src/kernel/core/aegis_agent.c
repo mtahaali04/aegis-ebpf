@@ -7,6 +7,7 @@
  * - Reads non-blocking JSON commands from stdin to update BPF maps live:
  *     {"cmd": "set_filtering", "enabled": false}
  *     {"cmd": "set_in_kernel_block", "enabled": true}
+ *     {"cmd": "set_in_kernel_kill", "enabled": true}
  *     {"cmd": "track_pid", "pid": 1234}
  *     {"cmd": "ignore_pid", "pid": 5678}
  *     {"cmd": "block_target", "path": "/app/.env"}
@@ -39,6 +40,7 @@ static struct aegis_filter_config g_cfg = {
     .in_kernel_blocking = 0,
     .lsm_blocking = 0,
     .trace_all = 0,
+    .in_kernel_kill = 0,
 };
 
 static void on_sig(int sig)
@@ -120,6 +122,8 @@ static int handle_rb_event(void *ctx, void *data, size_t data_sz)
         method_str = "SIGSTOP";
     else if (e->block_method == AEGIS_BLOCK_LSM_EPERM)
         method_str = "LSM_EPERM";
+    else if (e->block_method == AEGIS_BLOCK_SIGKILL)
+        method_str = "SIGKILL";
 
     fputs("{\"type\":\"event\"", stdout);
     fprintf(stdout, ",\"timestamp_ns\":%llu", (unsigned long long)e->timestamp_ns);
@@ -142,6 +146,7 @@ static int handle_rb_event(void *ctx, void *data, size_t data_sz)
         fprintf(stdout, ",\"port\":%u", (unsigned)e->dport);
     }
     fprintf(stdout, ",\"blocked_in_kernel\":%s", e->blocked_in_kernel ? "true" : "false");
+    fprintf(stdout, ",\"in_kernel_killed\":%s", e->in_kernel_killed ? "true" : "false");
     fputs(",\"block_method\":", stdout);
     print_json_escaped(method_str);
     fputs("}\n", stdout);
@@ -161,24 +166,28 @@ static void emit_stats(struct aegis_bpf *skel)
 
     __u32 zero = 0;
     if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.kernel_stats), &zero, vals) == 0) {
-        uint64_t emitted = 0, filtered = 0, drops = 0, blocks = 0;
+        uint64_t emitted = 0, filtered = 0, drops = 0, blocks = 0, kills = 0;
         for (int i = 0; i < ncpus; i++) {
             emitted  += vals[i].events_emitted;
             filtered += vals[i].events_filtered;
             drops    += vals[i].ringbuf_drops;
             blocks   += vals[i].in_kernel_blocks;
+            kills    += vals[i].in_kernel_kills;
         }
         fprintf(
             stdout,
             "{\"type\":\"kernel_stats\",\"events_emitted\":%llu,\"events_filtered\":%llu,"
-            "\"ringbuf_drops\":%llu,\"in_kernel_blocks\":%llu,\"filtering_enabled\":%s,"
-            "\"in_kernel_blocking\":%s,\"lsm_active\":%s}\n",
+            "\"ringbuf_drops\":%llu,\"in_kernel_blocks\":%llu,\"in_kernel_kills\":%llu,"
+            "\"filtering_enabled\":%s,\"in_kernel_blocking\":%s,\"in_kernel_kill\":%s,"
+            "\"lsm_active\":%s}\n",
             (unsigned long long)emitted,
             (unsigned long long)filtered,
             (unsigned long long)drops,
             (unsigned long long)blocks,
+            (unsigned long long)kills,
             g_cfg.filtering_enabled ? "true" : "false",
             g_cfg.in_kernel_blocking ? "true" : "false",
+            g_cfg.in_kernel_kill ? "true" : "false",
             g_lsm_active ? "true" : "false");
         fflush(stdout);
     }
@@ -266,6 +275,12 @@ static void handle_stdin_cmd(struct aegis_bpf *skel, const char *line)
             g_cfg.lsm_blocking = (en && g_lsm_active) ? 1 : 0;
             update_cfg_map(skel);
         }
+    } else if (strstr(line, "\"set_in_kernel_kill\"")) {
+        bool en = false;
+        if (extract_json_bool(line, "\"enabled\"", &en)) {
+            g_cfg.in_kernel_kill = en ? 1 : 0;
+            update_cfg_map(skel);
+        }
     } else if (strstr(line, "\"track_pid\"")) {
         __u32 pid = 0;
         if (extract_json_u32(line, "\"pid\"", &pid) && pid > 0) {
@@ -338,6 +353,8 @@ int main(int argc, char **argv)
             g_cfg.trace_all = 1;
         } else if (strcmp(argv[i], "--in-kernel-block") == 0) {
             g_cfg.in_kernel_blocking = 1;
+        } else if (strcmp(argv[i], "--in-kernel-kill") == 0) {
+            g_cfg.in_kernel_kill = 1;
         } else if (strcmp(argv[i], "--no-filter") == 0) {
             g_cfg.filtering_enabled = 0;
         }

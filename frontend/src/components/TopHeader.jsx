@@ -20,6 +20,7 @@ export default function TopHeader({
   onRunScenario,
   autoFreeze,
   onToggleAutoFreeze,
+  canaryArmed,
 }) {
   const orbClass = !connected
     ? "orb-offline"
@@ -75,6 +76,19 @@ export default function TopHeader({
           </span>
           <span>{modeLabel}</span>
         </span>
+        {canaryArmed && (
+          <span
+            className="mono inline-flex items-center h-[22px] px-2 rounded-full text-[9.5px] font-bold tracking-[0.06em] whitespace-nowrap"
+            style={{
+              background: "var(--sem-emerald-soft)",
+              border: "1px solid rgba(16,185,129,0.45)",
+              color: "var(--emerald-text)",
+            }}
+            title="Canary tripwire decoy files are armed"
+          >
+            CANARIES
+          </span>
+        )}
       </div>
 
       <div className="w-px h-6 shrink-0" style={{ background: "var(--hairline-strong)" }} aria-hidden="true" />
@@ -232,7 +246,7 @@ export default function TopHeader({
 
         <label
           htmlFor="aegis-autofreeze-toggle"
-          className="inline-flex items-center gap-1.5 h-[29px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap transition-all"
+          className="inline-flex items-center gap-1.5 h-[29px] px-2.5 rounded cursor-pointer select-none whitespace-nowrap transition-[background-color,border-color,color] duration-150 active:scale-[0.97]"
           style={{
             background: autoFreeze ? "var(--accent-soft)" : "var(--bg-input)",
             border: autoFreeze ? "1px solid var(--accent-border)" : "1px solid var(--hairline-strong)",

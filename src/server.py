@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import platform
 import threading
 import time
+import zipfile
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
 from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_socketio import SocketIO, emit
 
 from src.alerts import WebhookDispatcher
+from src.benchmark import run_overhead_benchmark
+from src.canary import CanaryManager
 from src.collector import EventCollector, SCENARIOS, detect_engine, is_ebpf_available
 from src.controller import ProcessController
 from src.db import (
@@ -25,6 +32,7 @@ from src.db import (
 )
 from src.rules import RuleStore, generate_baseline_profile
 from src.triage import TriageAnalyzer
+from src.watchdog import SensorWatchdog
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
@@ -64,6 +72,32 @@ def create_app(
     rule_store = RuleStore(rules_path=rules_path)
     webhook_dispatcher = WebhookDispatcher()
     triage_analyzer = TriageAnalyzer()
+    canary_manager = CanaryManager()
+    rule_store.set_canary_manager(canary_manager)
+
+    def _on_sensor_tamper(alert_event: dict[str, Any]) -> None:
+        webhook_dispatcher.dispatch_async(alert_event, containment="SENSOR SELF-PROTECTION", force=True)
+        with state_lock:
+            last_sid = kernel_state.get("last_session_id")
+        if last_sid and db.get_session(str(last_sid)):
+            stored_alert = db.add_event(str(last_sid), alert_event)
+            summary = db.get_session_summary(str(last_sid))
+            hits_snapshot = _record_kernel_event(str(last_sid), stored_alert)
+            socketio.emit(
+                "telemetry_event",
+                {
+                    "session_id": str(last_sid),
+                    "event": stored_alert,
+                    "summary": summary,
+                    "kernel_hits": hits_snapshot,
+                },
+            )
+            alert_event = stored_alert
+        socketio.emit("sensor_tamper", {"alert": alert_event, "watchdog": watchdog.get_status()})
+
+    watchdog = SensorWatchdog(rules_path=rule_store.rules_path, on_tamper=_on_sensor_tamper)
+    rule_store.set_watchdog(watchdog)
+    rule_store.set_on_persist(watchdog.refresh_rules_hash)
 
     ebpf_ok, ebpf_reason = is_ebpf_available()
     force_mock = True if mock_mode is True else (False if mock_mode is False else (not ebpf_ok))
@@ -82,8 +116,10 @@ def create_app(
         "lsm_active": False,
         "filtering_enabled": True,
         "in_kernel_blocking": False,
+        "in_kernel_kill": False,
         "events_filtered": 0,
         "in_kernel_blocks": 0,
+        "in_kernel_kills": 0,
         "hook_hits": {key: 0 for key, _, _, _ in KERNEL_HOOK_SPECS},
         "events_processed": 0,
         "dropped_events": 0,
@@ -99,6 +135,8 @@ def create_app(
     app.extensions["xray_rule_store"] = rule_store
     app.extensions["xray_webhook"] = webhook_dispatcher
     app.extensions["xray_triage"] = triage_analyzer
+    app.extensions["xray_canary"] = canary_manager
+    app.extensions["xray_watchdog"] = watchdog
     app.extensions["xray_mode"] = active_mode
     app.extensions["xray_engine"] = active_engine
 
@@ -114,6 +152,11 @@ def create_app(
             elif "in_kernel_blocks" in stats:
                 kernel_state["in_kernel_blocks"] = int(stats["in_kernel_blocks"])
 
+            if "delta_kills" in stats:
+                kernel_state["in_kernel_kills"] += int(stats["delta_kills"])
+            elif "in_kernel_kills" in stats:
+                kernel_state["in_kernel_kills"] = int(stats["in_kernel_kills"])
+
             if "ringbuf_drops" in stats:
                 kernel_state["dropped_events"] = int(stats["ringbuf_drops"])
             if "lsm_active" in stats:
@@ -124,8 +167,10 @@ def create_app(
                 "lsm_active": kernel_state["lsm_active"],
                 "filtering_enabled": kernel_state["filtering_enabled"],
                 "in_kernel_blocking": kernel_state["in_kernel_blocking"],
+                "in_kernel_kill": kernel_state["in_kernel_kill"],
                 "events_filtered": kernel_state["events_filtered"],
                 "in_kernel_blocks": kernel_state["in_kernel_blocks"],
+                "in_kernel_kills": kernel_state["in_kernel_kills"],
                 "dropped_events": kernel_state["dropped_events"],
             }
         socketio.emit("kernel_stats_updated", snapshot)
@@ -178,6 +223,17 @@ def create_app(
                 kernel_state["last_event_ids"][(session_id, int(stored.get("pid", 0)))] = int(stored["id"])
         summary = db.get_session_summary(session_id)
         hits_snapshot = _record_kernel_event(session_id, stored)
+        if stored.get("canary_tripped"):
+            canary_manager.record_trip(
+                str(stored.get("target", "")),
+                int(stored.get("pid", 0)),
+                str(stored.get("comm", "")),
+                str(stored.get("syscall", "")),
+            )
+            socketio.emit("canaries_updated", canary_manager.get_status())
+        if stored.get("sensor_tamper"):
+            watchdog.record_tamper_event(stored, notify=False)
+            socketio.emit("sensor_tamper", {"alert": stored, "watchdog": watchdog.get_status()})
         if str(stored.get("severity", "")).upper() == "CRITICAL":
             webhook_dispatcher.dispatch_async(stored, containment="MONITORED")
         socketio.emit(
@@ -504,8 +560,10 @@ def create_app(
             events_processed = int(kernel_state["events_processed"])
             events_filtered = int(kernel_state["events_filtered"])
             in_kernel_blocks = int(kernel_state["in_kernel_blocks"])
+            in_kernel_kills = int(kernel_state["in_kernel_kills"])
             filtering_enabled = bool(kernel_state["filtering_enabled"])
             in_kernel_blocking = bool(kernel_state["in_kernel_blocking"])
+            in_kernel_kill = bool(kernel_state["in_kernel_kill"])
             lsm_active = bool(kernel_state["lsm_active"])
             dropped_events = int(kernel_state["dropped_events"])
             recent = [t for t in kernel_state["recent_ts"] if now - t <= 5.0]
@@ -545,8 +603,10 @@ def create_app(
                 "lsm_active": lsm_active,
                 "filtering_enabled": filtering_enabled,
                 "in_kernel_blocking": in_kernel_blocking,
+                "in_kernel_kill": in_kernel_kill,
                 "events_filtered": events_filtered,
                 "in_kernel_blocks": in_kernel_blocks,
+                "in_kernel_kills": in_kernel_kills,
                 "ebpf_available": ebpf_ok,
                 "mode_reason": active_mode_reason,
                 "host_os": f"{platform.system()} {platform.release()}",
@@ -562,6 +622,7 @@ def create_app(
                     "events_processed": events_processed,
                     "events_filtered": events_filtered,
                     "in_kernel_blocks": in_kernel_blocks,
+                    "in_kernel_kills": in_kernel_kills,
                     "events_per_sec": round(rate_5s, 2),
                     "utilization_pct": util_pct,
                     "dropped_events": dropped_events,
@@ -573,17 +634,20 @@ def create_app(
     def api_kernel_config() -> tuple[Response, int]:
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not any(
-            k in payload for k in ("filtering_enabled", "in_kernel_blocking", "ignore_pid")
+            k in payload for k in ("filtering_enabled", "in_kernel_blocking", "in_kernel_kill", "ignore_pid")
         ):
-            return jsonify({"error": "Provide filtering_enabled, in_kernel_blocking, or ignore_pid"}), 400
+            return jsonify({"error": "Provide filtering_enabled, in_kernel_blocking, in_kernel_kill, or ignore_pid"}), 400
 
         flt_opt: bool | None = None
         blk_opt: bool | None = None
+        kill_opt: bool | None = None
         ign_opt: int | None = None
         if "filtering_enabled" in payload:
             flt_opt = bool(payload["filtering_enabled"])
         if "in_kernel_blocking" in payload:
             blk_opt = bool(payload["in_kernel_blocking"])
+        if "in_kernel_kill" in payload:
+            kill_opt = bool(payload["in_kernel_kill"])
         if "ignore_pid" in payload and payload["ignore_pid"] not in (None, ""):
             try:
                 ign_opt = int(payload["ignore_pid"])
@@ -597,6 +661,8 @@ def create_app(
                 kernel_state["filtering_enabled"] = flt_opt
             if blk_opt is not None:
                 kernel_state["in_kernel_blocking"] = blk_opt
+            if kill_opt is not None:
+                kernel_state["in_kernel_kill"] = kill_opt
             active_cols = list(collectors.values())
             resp_body = {
                 "ok": True,
@@ -604,19 +670,162 @@ def create_app(
                 "lsm_active": kernel_state["lsm_active"],
                 "filtering_enabled": kernel_state["filtering_enabled"],
                 "in_kernel_blocking": kernel_state["in_kernel_blocking"],
+                "in_kernel_kill": kernel_state["in_kernel_kill"],
                 "events_filtered": kernel_state["events_filtered"],
                 "in_kernel_blocks": kernel_state["in_kernel_blocks"],
+                "in_kernel_kills": kernel_state["in_kernel_kills"],
             }
 
         for col in active_cols:
             col.update_kernel_config(
                 filtering_enabled=flt_opt,
                 in_kernel_blocking=blk_opt,
+                in_kernel_kill=kill_opt,
                 ignore_pid=ign_opt,
             )
 
         socketio.emit("kernel_config_updated", resp_body)
         return jsonify(resp_body), 200
+
+    # ── REST API: Built-in eBPF Overhead Benchmark ──────────────────────────
+    @app.post("/api/benchmark/run")
+    def api_benchmark_run() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        try:
+            iterations = int(payload.get("iterations", 50_000))
+        except (TypeError, ValueError):
+            return jsonify({"error": "iterations must be an integer"}), 400
+        result = run_overhead_benchmark(iterations=iterations, mode=active_mode)
+        return jsonify(result), 200
+
+    # ── REST API: Canary / Honeypot Tripwires ───────────────────────────────
+    @app.get("/api/canaries")
+    def api_canaries_get() -> Response:
+        return jsonify(canary_manager.get_status())
+
+    @app.post("/api/canaries/toggle")
+    def api_canaries_toggle() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        armed_opt = bool(payload["armed"]) if "armed" in payload else None
+        status = canary_manager.toggle(armed=armed_opt)
+        if status["armed"]:
+            with state_lock:
+                active_cols = list(collectors.values())
+            for col in active_cols:
+                for p in status.get("watched_paths", []):
+                    col.push_block_target(p)
+        socketio.emit("canaries_updated", status)
+        return jsonify({"ok": True, **status}), 200
+
+    @app.post("/api/canaries/simulate")
+    def api_canaries_simulate() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        syscall = str(payload.get("syscall") or "openat").strip().lower()
+        if syscall not in ("openat", "unlinkat"):
+            syscall = "openat"
+        if not canary_manager.armed:
+            canary_manager.arm()
+
+        req_sid = str(payload.get("session_id") or "").strip()
+        if req_sid and db.get_session(req_sid):
+            sid = req_sid
+        else:
+            with state_lock:
+                last_sid = kernel_state.get("last_session_id")
+            if last_sid and db.get_session(str(last_sid)):
+                sid = str(last_sid)
+            else:
+                created = db.create_session(
+                    command="canary-tripwire-sim",
+                    target_pid=48200,
+                    profile="strict",
+                    mode=active_mode,
+                    auto_freeze=False,
+                )
+                sid = created["id"]
+                with state_lock:
+                    kernel_state["last_session_id"] = sid
+
+        sim_pid = 48200
+        controller.register(sim_pid, mock=True)
+        raw_evt: dict[str, Any] = {
+            "timestamp": _utc_now_iso(),
+            "timestamp_ms": int(time.time() * 1000),
+            "pid": sim_pid,
+            "ppid": 1,
+            "comm": "canary_probe",
+            "category": "delete" if syscall == "unlinkat" else "file",
+            "syscall": syscall,
+            "target": "/tmp/.aegis_canary_id_rsa",
+            "details": {"flags": 0 if syscall == "unlinkat" else "O_RDONLY", "simulated": True},
+        }
+        with state_lock:
+            kill_on = bool(kernel_state["in_kernel_kill"])
+            blk_on = bool(kernel_state["in_kernel_blocking"])
+
+        if kill_on:
+            raw_evt["in_kernel_killed"] = True
+            raw_evt["blocked_in_kernel"] = True
+            raw_evt["block_method"] = "SIGKILL"
+            _on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
+            controller.kill(sim_pid)
+        elif blk_on:
+            raw_evt["blocked_in_kernel"] = True
+            raw_evt["block_method"] = "SIGSTOP"
+            _on_kernel_stats({"delta_blocks": 1})
+            controller.pause(sim_pid)
+
+        engine = rule_store.clone_for_profile("strict")
+        evaluated = engine.evaluate(raw_evt)
+        _on_event(sid, evaluated)
+        stored_list = db.get_events(sid)
+        stored_evt = stored_list[-1] if stored_list else evaluated
+        return jsonify({"ok": True, "session_id": sid, "event": stored_evt, "canaries": canary_manager.get_status()}), 200
+
+    # ── REST API: Sensor Self-Protection Watchdog ───────────────────────────
+    @app.get("/api/watchdog/status")
+    def api_watchdog_status() -> Response:
+        watchdog.check_rules_integrity()
+        return jsonify(watchdog.get_status())
+
+    @app.post("/api/watchdog/simulate-tamper")
+    def api_watchdog_simulate_tamper() -> tuple[Response, int]:
+        payload = request.get_json(silent=True) or {}
+        kind = str(payload.get("kind") or "rules_yaml").strip().lower()
+        alert = watchdog.simulate_tamper(kind=kind)
+        req_sid = str(payload.get("session_id") or "").strip()
+        target_sid = None
+        if req_sid and db.get_session(req_sid):
+            target_sid = req_sid
+        else:
+            with state_lock:
+                last_sid = kernel_state.get("last_session_id")
+            if last_sid and db.get_session(str(last_sid)):
+                target_sid = str(last_sid)
+        if target_sid:
+            stored = db.add_event(target_sid, alert)
+            summary = db.get_session_summary(target_sid)
+            hits_snapshot = _record_kernel_event(target_sid, stored)
+            socketio.emit(
+                "telemetry_event",
+                {
+                    "session_id": target_sid,
+                    "event": stored,
+                    "summary": summary,
+                    "kernel_hits": hits_snapshot,
+                },
+            )
+            alert = stored
+        webhook_dispatcher.dispatch_async(alert, containment="SENSOR SELF-PROTECTION", force=True)
+        status = watchdog.get_status()
+        socketio.emit("sensor_tamper", {"alert": alert, "watchdog": status})
+        return jsonify({"ok": True, "alert": alert, "watchdog": status}), 200
+
+    @app.post("/api/watchdog/ack")
+    def api_watchdog_ack() -> tuple[Response, int]:
+        status = watchdog.acknowledge()
+        socketio.emit("sensor_tamper_cleared", status)
+        return jsonify({"ok": True, "watchdog": status}), 200
 
     # ── REST API: Sessions & Controls ───────────────────────────────────────
     @app.post("/api/session/start")
@@ -677,6 +886,7 @@ def create_app(
         with state_lock:
             flt_now = bool(kernel_state["filtering_enabled"])
             blk_now = bool(kernel_state["in_kernel_blocking"])
+            kill_now = bool(kernel_state["in_kernel_kill"])
 
         collector = EventCollector(
             session_id=session_id,
@@ -692,6 +902,7 @@ def create_app(
             auto_freeze=auto_freeze,
             filtering_enabled=flt_now,
             in_kernel_blocking=blk_now,
+            in_kernel_kill=kill_now,
             demo=demo,
             scenario=scenario,
             step_delay=delay_val,
@@ -861,6 +1072,90 @@ def create_app(
             status=200,
             mimetype="text/html",
             headers={"Content-Disposition": f'inline; filename="aegis-report-{session_id}.html"'},
+        )
+
+    @app.get("/api/sessions/<session_id>/bundle")
+    def api_session_bundle(session_id: str) -> Any:
+        if session_id in ("clean-baseline", "clean"):
+            bundle = get_clean_calculator_baseline()
+            html_doc = f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>AEGIS Baseline {session_id}</title></head><body><h1>AEGIS Baseline Report ({session_id})</h1><p>{len(bundle['events'])} benign events.</p></body></html>"
+        elif session_id == "infected-preset":
+            bundle = get_infected_calculator_preset()
+            html_doc = f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>AEGIS Preset {session_id}</title></head><body><h1>AEGIS Infected Preset ({session_id})</h1><p>{len(bundle['events'])} events.</p></body></html>"
+        else:
+            bundle = db.export_json(session_id)
+            if not bundle:
+                return jsonify({"error": "Session not found"}), 404
+            html_doc = db.export_html(session_id) or ""
+
+        session_obj = bundle["session"]
+        events = bundle.get("events", [])
+        unique_pids = sorted({int(e.get("pid", 0)) for e in events if int(e.get("pid", 0)) > 0})
+        pcb_snapshots = {
+            str(pid): controller.inspect_process_internals(pid, events=events, mode=active_mode)
+            for pid in unique_pids
+        }
+
+        telemetry_payload = {
+            "generated_at": _utc_now_iso(),
+            "report_version": "3.5",
+            "session": session_obj,
+            "summary": bundle.get("summary", {}),
+            "kill_chain": bundle.get("kill_chain", []),
+            "pcb_snapshots": pcb_snapshots,
+            "events": events,
+        }
+        telemetry_bytes = json.dumps(telemetry_payload, indent=2, default=str).encode("utf-8")
+        html_bytes = html_doc.encode("utf-8")
+
+        peak_event = next((e for e in reversed(events) if e.get("severity") == "CRITICAL"), events[-1] if events else {"pid": 0, "comm": "none", "syscall": "none", "target": ""})
+        peak_pid = int(peak_event.get("pid", 0))
+        triage_verdict = triage_analyzer._heuristic_analyze(
+            event=peak_event,
+            surrounding_events=events[-10:],
+            process_tree=[f"PID {p}" for p in unique_pids[:6]],
+            pcb=pcb_snapshots.get(str(peak_pid), {}),
+        )
+        baseline_info = generate_baseline_profile(session_obj, events)
+        policy_doc = {
+            "generated_at": _utc_now_iso(),
+            "session_id": session_id,
+            "triage_verdict": {
+                "mode": "heuristic",
+                "risk_score": triage_verdict.get("risk_score"),
+                "risk_justification": triage_verdict.get("risk_justification"),
+                "summary": triage_verdict.get("summary"),
+                "attack_narrative": triage_verdict.get("attack_narrative"),
+            },
+            "recommended_rule_yaml": triage_verdict.get("recommended_rule_yaml"),
+            "baseline_profile": yaml.safe_load(baseline_info["baseline_yaml"]),
+            "seccomp_profile": baseline_info["seccomp_json"],
+        }
+        policy_bytes = yaml.safe_dump(policy_doc, sort_keys=False).encode("utf-8")
+
+        entries = [
+            ("incident_report.html", html_bytes),
+            ("telemetry.json", telemetry_bytes),
+            ("triage_and_policy.yaml", policy_bytes),
+        ]
+        manifest_lines = [
+            f"{hashlib.sha256(content).hexdigest()}  {fname}"
+            for fname, content in entries
+        ]
+        manifest_bytes = ("\n".join(manifest_lines) + "\n").encode("utf-8")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname, content in entries:
+                zf.writestr(fname, content)
+            zf.writestr("MANIFEST.sha256", manifest_bytes)
+        buf.seek(0)
+
+        return Response(
+            buf.getvalue(),
+            status=200,
+            mimetype="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="aegis-evidence-{session_id}.zip"'},
         )
 
     # ── Socket.IO Handlers ──────────────────────────────────────────────────

@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useRef } from "react";
-import { Activity, Pause, Search, Sparkles, Square, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Activity, ArrowDown, Pause, Play, ScanSearch, Search, X } from "lucide-react";
+import HoldToKillButton from "./HoldToKillButton";
 import { BLAST_ZONES, STAGE_NAMES, buildExecutionChain, formatTime } from "../lib/telemetry";
 
 const FILTER_PILLS = [
@@ -31,7 +33,36 @@ function catBadgeStyle(cat) {
 
 function getRowBadges(evt) {
   const badges = [];
-  if (evt.blocked_in_kernel) {
+  if (evt.sensor_tamper) {
+    badges.push({
+      id: "sensor-tamper",
+      label: "SENSOR TAMPERING",
+      fullLabel: "CRITICAL: SENSOR TAMPERING (T1562.001)",
+      bg: "var(--sem-crimson-soft)",
+      border: "rgba(239,68,68,0.85)",
+      color: "var(--crit-text)",
+    });
+  }
+  if (evt.canary_tripped) {
+    badges.push({
+      id: "canary-tripped",
+      label: "CANARY TRIPPED",
+      fullLabel: "CANARY TRIPPED (HONEYPOT DECOY)",
+      bg: "var(--sem-crimson-soft)",
+      border: "rgba(239,68,68,0.8)",
+      color: "var(--crit-text)",
+    });
+  }
+  if (evt.in_kernel_killed) {
+    badges.push({
+      id: "in-kernel-killed",
+      label: "IN-KERNEL KILLED",
+      fullLabel: "IN-KERNEL KILLED (SIGKILL)",
+      bg: "var(--sem-crimson-soft)",
+      border: "rgba(239,68,68,0.75)",
+      color: "var(--crit-text)",
+    });
+  } else if (evt.blocked_in_kernel) {
     badges.push({
       id: "blocked",
       label: "IN-KERNEL BLOCKED",
@@ -83,10 +114,14 @@ function EventStream({
   replayIndex,
   userPinnedEvent,
   profile,
+  processStates,
   onAnalyzeThreat,
   onControlProcess,
 }) {
   const scrollRef = useRef(null);
+  const prevRowCountRef = useRef(0);
+  const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
+  const [pendingNewCount, setPendingNewCount] = useState(0);
 
   const visibleRows = useMemo(() => {
     if (filteredEvents.length <= MAX_RENDERED_ROWS) return filteredEvents;
@@ -94,6 +129,23 @@ function EventStream({
   }, [filteredEvents]);
 
   const hiddenCount = Math.max(0, filteredEvents.length - visibleRows.length);
+
+  const handleStreamScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const scrolledUp = distanceFromBottom > 48;
+    setIsUserScrolledUp(scrolledUp);
+    if (!scrolledUp) setPendingNewCount(0);
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setIsUserScrolledUp(false);
+    setPendingNewCount(0);
+  }, []);
 
   const zoneStats = useMemo(() => {
     return BLAST_ZONES.map((zone) => {
@@ -124,11 +176,24 @@ function EventStream({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || replayIndex !== null || !sessionRunning || userPinnedEvent) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 90) {
-      el.scrollTop = el.scrollHeight;
+    const prevCount = prevRowCountRef.current;
+    prevRowCountRef.current = filteredEvents.length;
+    const delta = filteredEvents.length - prevCount;
+
+    if (filteredEvents.length === 0) {
+      setPendingNewCount(0);
+      setIsUserScrolledUp(false);
+      return;
     }
-  }, [visibleRows.length, replayIndex, sessionRunning, userPinnedEvent]);
+
+    if (!el || replayIndex !== null) return;
+    if (isUserScrolledUp) {
+      if (delta > 0) setPendingNewCount((c) => c + delta);
+      return;
+    }
+    if (!sessionRunning || userPinnedEvent) return;
+    el.scrollTop = el.scrollHeight;
+  }, [filteredEvents.length, isUserScrolledUp, replayIndex, sessionRunning, userPinnedEvent]);
 
   useEffect(() => {
     if (selectedEventId == null || !scrollRef.current) return;
@@ -142,6 +207,11 @@ function EventStream({
   }, [displayedEvents, selectedEvent]);
 
   const selectedBadges = useMemo(() => (selectedEvent ? getRowBadges(selectedEvent) : []), [selectedEvent]);
+  const selectedProcState = selectedEvent
+    ? String(processStates?.[selectedEvent.pid] || "running").toLowerCase()
+    : "running";
+  const isSelPaused = selectedProcState === "paused";
+  const isSelKilled = selectedProcState === "killed";
 
   return (
     <section
@@ -192,7 +262,7 @@ function EventStream({
                 key={z.zone}
                 type="button"
                 onClick={() => onToggleZone(z.zone)}
-                className="inline-flex items-center gap-1 h-[21px] px-2 rounded-full text-[10px] cursor-pointer whitespace-nowrap transition-all"
+                className="inline-flex items-center gap-1 h-[21px] px-2 rounded-full text-[10px] cursor-pointer whitespace-nowrap transition-[transform,opacity,background-color,border-color,color] duration-150 active:scale-[0.97]"
                 style={{
                   background: isSel
                     ? "var(--accent-soft)"
@@ -239,14 +309,23 @@ function EventStream({
                 key={p.id}
                 type="button"
                 onClick={() => setActiveFilter(p.id)}
-                className="h-[24px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors"
+                className="relative h-[24px] px-2.5 rounded text-[11px] cursor-pointer whitespace-nowrap transition-colors duration-150 active:scale-[0.97]"
                 style={{
-                  background: active ? "var(--accent-soft)" : "transparent",
-                  border: active ? "1px solid var(--accent-border)" : "1px solid transparent",
                   color: active ? "var(--accent)" : "var(--text-muted)",
                   fontWeight: active ? 600 : 500,
                 }}
               >
+                {active && (
+                  <motion.span
+                    layoutId="eventFilterPill"
+                    transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                    className="absolute inset-0 rounded -z-10"
+                    style={{
+                      background: "var(--accent-soft)",
+                      border: "1px solid var(--accent-border)",
+                    }}
+                  />
+                )}
                 {p.label}
               </button>
             );
@@ -284,7 +363,8 @@ function EventStream({
       </div>
 
       {/* Scrollable High-Density Event Feed (Hick's Law: 1 primary badge + "+N" pill) */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div ref={scrollRef} onScroll={handleStreamScroll} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         {!displayedEvents.length ? (
           <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center p-6 gap-2">
             <div
@@ -396,7 +476,11 @@ function EventStream({
                           color: primaryBadge.color,
                         }}
                       >
-                        {primaryBadge.id === "blocked" ? "BLOCKED" : primaryBadge.label}
+                        {primaryBadge.id === "in-kernel-killed"
+                          ? "IN-KERNEL KILLED"
+                          : primaryBadge.id === "blocked"
+                            ? "BLOCKED"
+                            : primaryBadge.label}
                       </span>
                     )}
                     {extraBadges.length > 0 && (
@@ -418,6 +502,30 @@ function EventStream({
             })}
           </>
         )}
+        </div>
+
+        <AnimatePresence>
+          {isUserScrolledUp && visibleRows.length > 0 && (
+            <motion.button
+              type="button"
+              onClick={jumpToLatest}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="mono absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full text-[10.5px] font-semibold cursor-pointer active:scale-[0.97]"
+              style={{
+                background: "var(--bg-header)",
+                border: "1px solid var(--accent-border)",
+                color: "var(--accent)",
+                boxShadow: "0 6px 18px rgba(0,0,0,0.32)",
+              }}
+            >
+              <span>{pendingNewCount > 0 ? `${pendingNewCount} new events` : "Auto-scroll paused"}</span>
+              <ArrowDown className="w-3 h-3" />
+            </motion.button>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Fitts's Law: Sticky Incident Action Bar + Progressive Disclosure Forensics */}
@@ -458,41 +566,52 @@ function EventStream({
                 ))}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onControlProcess?.("pause", selectedEvent.pid)}
-                  title={`Freeze PID ${selectedEvent.pid} (SIGSTOP)`}
-                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors"
-                  style={{
-                    background: "var(--bg-control)",
-                    border: "1px solid var(--hairline-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <Pause className="w-3 h-3 fill-current" />
-                  Freeze
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onControlProcess?.("kill", selectedEvent.pid)}
-                  title={`Terminate PID ${selectedEvent.pid} (SIGKILL)`}
-                  className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer transition-colors"
-                  style={{
-                    background: "var(--sem-crimson-soft)",
-                    border: "1px solid rgba(239,68,68,0.45)",
-                    color: "var(--crit-text)",
-                  }}
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  Kill
-                </button>
+                {isSelPaused ? (
+                  <button
+                    type="button"
+                    disabled={isSelKilled}
+                    onClick={() => onControlProcess?.("resume", selectedEvent.pid, true)}
+                    title={`Resume PID ${selectedEvent.pid} (SIGCONT)`}
+                    className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97]"
+                    style={{
+                      background: "var(--sem-emerald-soft)",
+                      border: "1px solid rgba(16,185,129,0.5)",
+                      color: "var(--emerald-text)",
+                    }}
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    Resume
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSelKilled}
+                    onClick={() => onControlProcess?.("pause", selectedEvent.pid)}
+                    title={`Freeze PID ${selectedEvent.pid} (SIGSTOP)`}
+                    className="inline-flex items-center gap-1 h-[28px] px-2.5 rounded text-[11px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97]"
+                    style={{
+                      background: "var(--bg-control)",
+                      border: "1px solid var(--hairline-strong)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <Pause className="w-3 h-3 fill-current" />
+                    Freeze
+                  </button>
+                )}
+                <HoldToKillButton
+                  disabled={isSelKilled}
+                  onConfirm={() => onControlProcess?.("kill", selectedEvent.pid)}
+                  title={`Press and hold 600ms to terminate PID ${selectedEvent.pid} (SIGKILL)`}
+                  label="Hold to Kill"
+                />
                 <button
                   type="button"
                   onClick={() => onAnalyzeThreat?.({ eventId: selectedEvent.id, pid: selectedEvent.pid, event: selectedEvent })}
                   className="btn-amber inline-flex items-center gap-1.5 h-[28px] px-3 rounded text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
                   title="Run AI / Heuristic Threat Triage and author a blocking rule"
                 >
-                  <Sparkles className="w-3 h-3" />
+                  <ScanSearch className="w-3 h-3" />
                   Analyze Threat
                 </button>
               </div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Loader2, ShieldAlert, Sparkles, X } from "lucide-react";
+import { Check, Loader2, ScanSearch, ShieldAlert, X } from "lucide-react";
 
 export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) {
   const { open, loading, data, error } = triageState || {};
@@ -49,10 +49,10 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
             role="dialog"
             aria-modal="true"
             aria-label="AEGIS Threat Triage Drawer"
-            initial={{ x: "100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "100%" }}
-            transition={{ type: "spring", stiffness: 420, damping: 36 }}
+            initial={{ x: "100%", opacity: 0.9 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: "100%", opacity: 0.9 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="fixed top-0 right-0 bottom-0 w-full max-w-[500px] z-[1100] flex flex-col border-l"
             style={{
               background: "var(--modal-bg)",
@@ -70,16 +70,11 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                   className="w-8 h-8 rounded-md grid place-items-center"
                   style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", color: "var(--accent)" }}
                 >
-                  <Sparkles className="w-4 h-4" />
+                  <ScanSearch className="w-4 h-4" />
                 </span>
-                <div>
-                  <div className="text-[10px] font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent)" }}>
-                    Forensic Triage
-                  </div>
-                  <h2 className="display-font m-0 text-[15px] font-bold" style={{ color: "var(--text-primary)" }}>
-                    Threat Analysis &amp; Rule Authoring
-                  </h2>
-                </div>
+                <h2 className="display-font m-0 text-[15px] font-bold" style={{ color: "var(--text-primary)" }}>
+                  Threat Analysis &amp; Rule Authoring
+                </h2>
               </div>
               <button
                 type="button"
@@ -204,7 +199,13 @@ export default function TriageDrawer({ triageState, onClose, onApplyRuleYaml }) 
                       </span>
                     </div>
                     <div className="h-1.5 rounded-full overflow-hidden" style={{ background: "var(--bg-control)" }}>
-                      <div className="h-full transition-all duration-300" style={{ width: `${Math.min(100, score)}%`, background: scoreColor }} />
+                      <div
+                        className="h-full w-full origin-left transition-transform duration-200"
+                        style={{
+                          transform: `scaleX(${Math.min(1, Math.max(0, score / 100))})`,
+                          background: scoreColor,
+                        }}
+                      />
                     </div>
                     <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                       {data.risk_justification}

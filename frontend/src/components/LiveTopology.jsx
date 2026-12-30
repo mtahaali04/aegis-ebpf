@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Pause, Play, Radar, Square } from "lucide-react";
+import { Archive, FileText, Radar } from "lucide-react";
 import { cubicPoint, eventResourceId, parentDirOf } from "../lib/telemetry";
 
 function routeEdge(ed, a, b, clearGutterX) {
@@ -74,7 +74,6 @@ function LiveTopology({
   speed,
   theme,
   pcbData,
-  onControlProcess,
   onClickHub,
   onClickProcessNode,
   onClickResourceNode,
@@ -458,35 +457,12 @@ function LiveTopology({
         </div>
 
         <div className="inline-flex items-center gap-1.5">
-          {[
-            { action: "pause", label: "Pause", icon: Pause, title: "Pause selected process (SIGSTOP)" },
-            { action: "resume", label: "Resume", icon: Play, title: "Resume selected process (SIGCONT)" },
-            { action: "kill", label: "Kill", icon: Square, title: "Terminate selected process (SIGKILL)", danger: true },
-          ].map(({ action, label, icon: Icon, title, danger }) => (
-            <button
-              key={action}
-              type="button"
-              disabled={selectedPid === null}
-              title={title}
-              onClick={() => onControlProcess(action)}
-              className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
-              style={{
-                background: "var(--bg-control)",
-                border: `1px solid ${danger ? "rgba(239,68,68,0.32)" : "var(--hairline-strong)"}`,
-                color: danger ? "var(--crit-text)" : "var(--text-primary)",
-              }}
-            >
-              <Icon className="w-2.5 h-2.5 fill-current" />
-              {label}
-            </button>
-          ))}
-          <div className="w-px h-4 mx-0.5" style={{ background: "var(--hairline-strong)" }} />
           <button
             type="button"
             disabled={!activeSessionId}
             onClick={() => activeSessionId && window.open(`/api/sessions/${encodeURIComponent(activeSessionId)}/export?format=html`, "_blank")}
             title="Open print-ready Executive Forensic Report"
-            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
             style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
             <FileText className="w-3 h-3" />
@@ -497,10 +473,21 @@ function LiveTopology({
             disabled={!activeSessionId}
             onClick={() => activeSessionId && (window.location.href = `/api/sessions/${encodeURIComponent(activeSessionId)}/export?format=json`)}
             title="Download JSON report bundle"
-            className="mono inline-flex items-center h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="mono inline-flex items-center h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
             style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
             JSON
+          </button>
+          <button
+            type="button"
+            disabled={!activeSessionId}
+            onClick={() => activeSessionId && (window.location.href = `/api/sessions/${encodeURIComponent(activeSessionId)}/bundle`)}
+            title="Download signed forensic evidence bundle (.zip with SHA-256 manifest)"
+            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
+            style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", color: "var(--accent)" }}
+          >
+            <Archive className="w-3 h-3" />
+            Evidence (.zip)
           </button>
         </div>
       </div>
@@ -834,8 +821,8 @@ function LiveTopology({
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />Running</span>
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />Frozen</span>
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#EF4444]" />Killed / Alert</span>
-        <span className="mono ml-auto text-[9.5px] hidden sm:inline" style={{ color: "var(--text-dim)" }}>
-          Hover to trace · Click Hub/PID/File · Drag/scroll
+        <span className="ml-auto text-[10px] hidden sm:inline" style={{ color: "var(--text-dim)" }}>
+          Drag to pan, scroll to zoom
         </span>
       </div>
 

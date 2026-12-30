@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Pause, Play, Terminal } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, Terminal } from "lucide-react";
 import { buildRawKernelLines } from "../lib/telemetry";
 
 export default function FlightRecorder({
@@ -12,6 +12,8 @@ export default function FlightRecorder({
   speed,
   onSetSpeed,
   onToggleReplay,
+  onStepBack,
+  onStepForward,
   onScrub,
   onReturnLive,
   onShowToast,
@@ -44,10 +46,10 @@ export default function FlightRecorder({
         {drawerOpen && (
           <motion.div
             id="rawKernelDrawer"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden border-b"
             style={{ background: "#060608", borderColor: "var(--hairline-strong)" }}
           >
@@ -82,26 +84,59 @@ export default function FlightRecorder({
       </AnimatePresence>
 
       <div className="flex items-center gap-3.5 px-3.5 py-1.5 min-h-[50px]">
-        <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={total === 0}
-            onClick={onToggleReplay}
-            aria-label="Play or pause timeline replay"
-            className="w-7 h-7 rounded-full grid place-items-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
-            style={{
-              background: "var(--bg-control)",
-              border: "1px solid var(--hairline-strong)",
-              color: "var(--accent)",
-            }}
-          >
-            {isReplaying ? <Pause className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current ml-0.5" />}
-          </button>
-          <div className="flex flex-col min-w-[84px]">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex items-center gap-1" role="group" aria-label="Time-travel replay controls">
+            <button
+              type="button"
+              disabled={total === 0 || (replayIndex !== null && replayIndex <= 1)}
+              onClick={onStepBack}
+              aria-label="Step back one event"
+              title="Step back one event (<)"
+              className="w-6 h-6 rounded grid place-items-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.95]"
+              style={{
+                background: "var(--bg-control)",
+                border: "1px solid var(--hairline-strong)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={total === 0}
+              onClick={onToggleReplay}
+              aria-label="Play or pause timeline replay"
+              title="Play / Pause attack replay"
+              className="w-7 h-7 rounded-full grid place-items-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.95]"
+              style={{
+                background: "var(--bg-control)",
+                border: "1px solid var(--hairline-strong)",
+                color: "var(--accent)",
+              }}
+            >
+              {isReplaying ? <Pause className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current ml-0.5" />}
+            </button>
+            <button
+              type="button"
+              disabled={total === 0 || replayIndex === null}
+              onClick={onStepForward}
+              aria-label="Step forward one event"
+              title="Step forward one event (>)"
+              className="w-6 h-6 rounded grid place-items-center cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.95]"
+              style={{
+                background: "var(--bg-control)",
+                border: "1px solid var(--hairline-strong)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-col min-w-[92px]">
             <span className="text-[9.5px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
               Flight Recorder
             </span>
-            <span className="mono text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            <span className="mono tabular-nums text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>
               {current} / {total} events
             </span>
           </div>
@@ -123,14 +158,21 @@ export default function FlightRecorder({
               events.map((evt, idx) => {
                 const h = evt.severity === "CRITICAL" ? "100%" : evt.severity === "WARNING" ? "66%" : "36%";
                 const col = evt.severity === "CRITICAL" ? "#EF4444" : evt.severity === "WARNING" ? "#F59E0B" : "#10B981";
+                const isFuture = replayIndex !== null && idx >= current;
+                const isCursor = replayIndex !== null && idx === current - 1;
                 return (
                   <button
                     key={evt.id}
                     type="button"
                     onClick={() => onScrub(idx + 1)}
                     title={`#${idx + 1} ${evt.severity}: ${evt.syscall} ${evt.target}`}
-                    className="flex-1 min-w-[3px] rounded-t-xs border-0 p-0 cursor-pointer transition-transform hover:brightness-125 hover:scale-y-115"
-                    style={{ height: h, background: col }}
+                    className="flex-1 min-w-[3px] rounded-t-xs border-0 p-0 cursor-pointer origin-bottom transition-[transform,opacity] duration-150 hover:scale-y-110"
+                    style={{
+                      height: h,
+                      background: col,
+                      opacity: isFuture ? 0.25 : 1,
+                      outline: isCursor ? "1px solid var(--text-primary)" : "none",
+                    }}
                   />
                 );
               })
@@ -191,10 +233,14 @@ export default function FlightRecorder({
             type="button"
             disabled={replayIndex === null}
             onClick={onReturnLive}
-            className="h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-            style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+            className="h-[24px] px-2.5 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-transform duration-150 active:scale-[0.97]"
+            style={{
+              background: replayIndex !== null ? "var(--accent-soft)" : "var(--bg-control)",
+              border: `1px solid ${replayIndex !== null ? "var(--accent-border)" : "var(--hairline-strong)"}`,
+              color: replayIndex !== null ? "var(--accent)" : "var(--text-secondary)",
+            }}
           >
-            Live Edge
+            Return to Live
           </button>
 
           <button

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { Check, Download, ShieldPlus } from "lucide-react";
+import { Archive, Check, Download, ShieldPlus } from "lucide-react";
 
 function downloadTextFile(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
@@ -25,6 +25,7 @@ export default function AnalyticsTab({
   generatedProfile,
   onGenerateBaseline,
   onApplyBaseline,
+  activeSessionId,
   theme,
 }) {
   const [baselineSel, setBaselineSel] = useState("clean-baseline");
@@ -107,20 +108,32 @@ export default function AnalyticsTab({
 
   return (
     <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <div>
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-            Telemetry Breakdown
-          </div>
-          <h2 className="display-font m-0 mt-0.5 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
-            Analytics &amp; Session Diff
-          </h2>
-        </div>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <h2 className="display-font m-0 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
+          Analytics &amp; Session Diff
+        </h2>
 
-        <div
-          className="inline-flex items-center p-0.5 rounded h-[30px]"
-          style={{ background: "var(--bg-input)", border: "1px solid var(--hairline-strong)" }}
-        >
+        <div className="flex items-center gap-2 flex-wrap">
+          {activeSessionId && (
+            <button
+              type="button"
+              onClick={() => (window.location.href = `/api/sessions/${encodeURIComponent(activeSessionId)}/bundle`)}
+              title="Download signed forensic evidence bundle (.zip with SHA-256 manifest)"
+              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-[11px] font-semibold cursor-pointer active:scale-[0.97] transition-transform duration-150"
+              style={{
+                background: "var(--accent-soft)",
+                border: "1px solid var(--accent-border)",
+                color: "var(--accent)",
+              }}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              Evidence Bundle (.zip)
+            </button>
+          )}
+          <div
+            className="inline-flex items-center p-0.5 rounded h-[30px]"
+            style={{ background: "var(--bg-input)", border: "1px solid var(--hairline-strong)" }}
+          >
           {[
             { id: "charts", label: "Live Charts" },
             { id: "diff", label: "Session Diff: Clean vs. Infected" },
@@ -142,6 +155,7 @@ export default function AnalyticsTab({
               {t.label}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
@@ -149,15 +163,10 @@ export default function AnalyticsTab({
         <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr] gap-3.5">
           {/* Syscalls / Second */}
           <section className="surface-panel p-4 flex flex-col gap-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-                  Throughput
-                </div>
-                <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Syscalls / Second
-                </h3>
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Syscalls / Second
+              </h3>
               <span
                 className="mono px-2 py-0.5 rounded-full text-[10px]"
                 style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
@@ -218,15 +227,10 @@ export default function AnalyticsTab({
 
           {/* Donut Distribution */}
           <section className="surface-panel p-4 flex flex-col gap-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-                  Hook Breakdown
-                </div>
-                <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Syscall Distribution
-                </h3>
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Syscall Distribution
+              </h3>
               <span
                 className="mono px-2 py-0.5 rounded-full text-[10px]"
                 style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
@@ -286,15 +290,10 @@ export default function AnalyticsTab({
 
           {/* Severity Timeline */}
           <section className="surface-panel p-4 flex flex-col gap-3 lg:col-span-2">
-            <div className="flex items-start justify-between gap-2 flex-wrap">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-                  Threat Progression
-                </div>
-                <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Severity &amp; Risk Timeline
-                </h3>
-              </div>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Severity &amp; Risk Timeline
+              </h3>
               <div className="inline-flex items-center gap-3 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
                 <span className="inline-flex items-center gap-1.5"><i className="w-2 h-2 rounded-full bg-[#10B981]" />INFO</span>
                 <span className="inline-flex items-center gap-1.5"><i className="w-2 h-2 rounded-full bg-[#F59E0B]" />WARNING</span>
@@ -520,15 +519,10 @@ export default function AnalyticsTab({
 
       {/* Auto-Generated Least-Privilege Baseline Profile Card */}
       <section className="surface-panel p-4 flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-3 flex-wrap">
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-              Least-Privilege Hardening
-            </div>
-            <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              Baseline Profile Generator (YAML &amp; Linux Seccomp)
-            </h3>
-          </div>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            Baseline Profile Generator (YAML &amp; Linux Seccomp)
+          </h3>
           {activeBaseline && (
             <span
               className="mono inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold"

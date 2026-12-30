@@ -33,7 +33,14 @@ EVENT_EXECVEAT = 7
 EVENT_IO_URING_SUBMIT = 8
 EVENT_LSM_FILE_OPEN = 9
 
-BLOCKED_SENSITIVE_MARKERS = (".env", "fake_id_rsa", "id_rsa", "/etc/shadow")
+BLOCKED_SENSITIVE_MARKERS = (
+    ".env",
+    "fake_id_rsa",
+    "id_rsa",
+    "/etc/shadow",
+    ".aegis_canary_id_rsa",
+    ".aegis_canary_aws_creds",
+)
 EVASION_SYSCALLS = ("memfd_create", "execveat", "io_uring_submit_req")
 
 SCENARIOS: dict[str, dict[str, str]] = {
@@ -123,8 +130,10 @@ def parse_core_agent_line(line: str) -> dict[str, Any] | None:
             "events_filtered": int(obj.get("events_filtered", 0)),
             "ringbuf_drops": int(obj.get("ringbuf_drops", 0)),
             "in_kernel_blocks": int(obj.get("in_kernel_blocks", 0)),
+            "in_kernel_kills": int(obj.get("in_kernel_kills", 0)),
             "filtering_enabled": bool(obj.get("filtering_enabled", True)),
             "in_kernel_blocking": bool(obj.get("in_kernel_blocking", False)),
+            "in_kernel_kill": bool(obj.get("in_kernel_kill", False)),
             "lsm_active": bool(obj.get("lsm_active", False)),
         }
 
@@ -137,7 +146,8 @@ def parse_core_agent_line(line: str) -> dict[str, Any] | None:
     args_str = str(obj.get("args") or "")
     flags = int(obj.get("flags", 0))
     blocked = bool(obj.get("blocked_in_kernel", False))
-    block_method = str(obj.get("block_method") or ("SIGSTOP" if blocked else "none"))
+    killed = bool(obj.get("in_kernel_killed", False))
+    block_method = str(obj.get("block_method") or ("SIGKILL" if killed else ("SIGSTOP" if blocked else "none")))
 
     if evt_type == EVENT_OPENAT or evt_type == EVENT_LSM_FILE_OPEN:
         category = "file"
@@ -193,7 +203,8 @@ def parse_core_agent_line(line: str) -> dict[str, Any] | None:
             "syscall": syscall,
             "target": target,
             "details": details,
-            "blocked_in_kernel": blocked,
+            "blocked_in_kernel": blocked or killed,
+            "in_kernel_killed": killed,
             "block_method": block_method,
             "evasion": category == "evasion",
         },
@@ -227,6 +238,7 @@ class EventCollector:
         auto_freeze: bool = False,
         filtering_enabled: bool = True,
         in_kernel_blocking: bool = False,
+        in_kernel_kill: bool = False,
         demo: bool = False,
         scenario: str | None = None,
         step_delay: float = 0.45,
@@ -244,6 +256,7 @@ class EventCollector:
         self.auto_freeze = auto_freeze
         self.filtering_enabled = bool(filtering_enabled)
         self.in_kernel_blocking = bool(in_kernel_blocking)
+        self.in_kernel_kill = bool(in_kernel_kill)
         self.demo = demo
         self.scenario = scenario or ("credential_stealer" if demo else None)
         self.step_delay = max(0.0, float(step_delay))
@@ -280,6 +293,7 @@ class EventCollector:
         self,
         filtering_enabled: bool | None = None,
         in_kernel_blocking: bool | None = None,
+        in_kernel_kill: bool | None = None,
         ignore_pid: int | None = None,
     ) -> None:
         """Apply live BPF map config updates (CO-RE stdin JSON or Mock Mode flags)."""
@@ -288,12 +302,22 @@ class EventCollector:
                 self.filtering_enabled = bool(filtering_enabled)
             if in_kernel_blocking is not None:
                 self.in_kernel_blocking = bool(in_kernel_blocking)
+            if in_kernel_kill is not None:
+                self.in_kernel_kill = bool(in_kernel_kill)
         if filtering_enabled is not None:
             self._send_agent_cmd({"cmd": "set_filtering", "enabled": bool(filtering_enabled)})
         if in_kernel_blocking is not None:
             self._send_agent_cmd({"cmd": "set_in_kernel_block", "enabled": bool(in_kernel_blocking)})
+        if in_kernel_kill is not None:
+            self._send_agent_cmd({"cmd": "set_in_kernel_kill", "enabled": bool(in_kernel_kill)})
         if ignore_pid is not None and int(ignore_pid) > 0:
             self._send_agent_cmd({"cmd": "ignore_pid", "pid": int(ignore_pid)})
+
+    def push_block_target(self, path: str) -> None:
+        """Register a sensitive or canary path in the live CO-RE agent's blocked_targets map."""
+        clean = str(path or "").strip()
+        if clean:
+            self._send_agent_cmd({"cmd": "block_target", "path": clean})
 
     def set_speed(self, speed: float) -> float:
         """Update playback speed multiplier (0.25x .. 4.0x) dynamically mid-session."""
@@ -626,6 +650,7 @@ class EventCollector:
                 with self._lock:
                     flt_on = self.filtering_enabled
                     blk_on = self.in_kernel_blocking
+                    kill_on = self.in_kernel_kill
 
                 # Simulate in-kernel loader noise suppression without dropping deterministic events
                 if flt_on and self.on_kernel_stats:
@@ -633,17 +658,32 @@ class EventCollector:
 
                 tgt_low = str(event.get("target") or "").lower()
                 sc_low = str(event.get("syscall") or "").lower()
-                should_kernel_block = blk_on and (
+                cm = self.rule_engine.store._canary_manager
+                canary_hit = cm.matches(event.get("target", "")) if cm is not None else None
+                matches_enforced_hit = (
                     sc_low in EVASION_SYSCALLS
                     or any(m in tgt_low for m in BLOCKED_SENSITIVE_MARKERS)
+                    or canary_hit is not None
                 )
-                if should_kernel_block:
+                killed_now = False
+                if kill_on and matches_enforced_hit:
+                    event["in_kernel_killed"] = True
+                    event["blocked_in_kernel"] = True
+                    event["block_method"] = "SIGKILL"
+                    killed_now = True
+                    if self.on_kernel_stats:
+                        self.on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
+                elif blk_on and matches_enforced_hit:
                     event["blocked_in_kernel"] = True
                     event["block_method"] = "SIGSTOP"
                     if self.on_kernel_stats:
                         self.on_kernel_stats({"delta_blocks": 1})
 
                 keep_going = self._emit_and_defend(event)
+                if killed_now:
+                    self.controller.kill(pid)
+                    final_status = "killed"
+                    break
                 if not keep_going:
                     final_status = "killed"
                     break
@@ -676,6 +716,8 @@ class EventCollector:
                 cmd.append("--no-filter")
             if self.in_kernel_blocking:
                 cmd.append("--in-kernel-block")
+            if self.in_kernel_kill:
+                cmd.append("--in-kernel-kill")
 
             self._agent_proc = subprocess.Popen(
                 cmd,

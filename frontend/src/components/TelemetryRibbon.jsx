@@ -62,7 +62,7 @@ export default function TelemetryRibbon({
                 type="button"
                 onClick={() => onToggleStage(st.id)}
                 title={`${st.hint} · Click to filter`}
-                className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-all"
+                className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97]"
                 style={{
                   background: isImpact
                     ? "var(--sem-crimson-soft)"
@@ -106,7 +106,7 @@ export default function TelemetryRibbon({
               type="button"
               onClick={() => onToggleKpiFilter(k.key)}
               title={`Click to filter Event Stream to ${k.label}`}
-              className={`inline-flex items-baseline gap-2 px-2.5 py-1 rounded whitespace-nowrap cursor-pointer transition-all ${
+              className={`inline-flex items-baseline gap-2 px-2.5 py-1 rounded whitespace-nowrap cursor-pointer transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97] ${
                 beamActive ? "border-beam-pill" : ""
               }`}
               style={{

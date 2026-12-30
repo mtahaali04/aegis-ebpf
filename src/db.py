@@ -398,10 +398,16 @@ class FlightRecorderDB:
             details["_stateful_rule_name"] = str(event.get("stateful_rule_name") or "")
         if event.get("blocked_in_kernel") is not None:
             details["_blocked_in_kernel"] = bool(event.get("blocked_in_kernel", False))
+        if event.get("in_kernel_killed") is not None:
+            details["_in_kernel_killed"] = bool(event.get("in_kernel_killed", False))
         if event.get("block_method") is not None:
             details["_block_method"] = str(event.get("block_method") or "none")
         if event.get("evasion") is not None:
             details["_evasion"] = bool(event.get("evasion", False))
+        if event.get("canary_tripped") is not None:
+            details["_canary_tripped"] = bool(event.get("canary_tripped", False))
+        if event.get("sensor_tamper") is not None:
+            details["_sensor_tamper"] = bool(event.get("sensor_tamper", False))
         details_json = json.dumps(details)
         severity = str(event.get("severity", "INFO")).upper()
 
@@ -453,8 +459,11 @@ class FlightRecorderDB:
                 "stateful_rule_id": str(event.get("stateful_rule_id") or details.get("_stateful_rule_id", "")),
                 "stateful_rule_name": str(event.get("stateful_rule_name") or details.get("_stateful_rule_name", "")),
                 "blocked_in_kernel": bool(event.get("blocked_in_kernel", details.get("_blocked_in_kernel", False))),
+                "in_kernel_killed": bool(event.get("in_kernel_killed", details.get("_in_kernel_killed", False))),
                 "block_method": str(event.get("block_method") or details.get("_block_method", "none")),
                 "evasion": bool(event.get("evasion", details.get("_evasion", False))),
+                "canary_tripped": bool(event.get("canary_tripped", details.get("_canary_tripped", False))),
+                "sensor_tamper": bool(event.get("sensor_tamper", details.get("_sensor_tamper", False))),
             }
         )
         return stored
@@ -481,8 +490,11 @@ class FlightRecorderDB:
         data["stateful_rule_id"] = str(parsed.pop("_stateful_rule_id", "") or "")
         data["stateful_rule_name"] = str(parsed.pop("_stateful_rule_name", "") or "")
         data["blocked_in_kernel"] = bool(parsed.pop("_blocked_in_kernel", False))
+        data["in_kernel_killed"] = bool(parsed.pop("_in_kernel_killed", False))
         data["block_method"] = str(parsed.pop("_block_method", "none") or "none")
         data["evasion"] = bool(parsed.pop("_evasion", False))
+        data["canary_tripped"] = bool(parsed.pop("_canary_tripped", False))
+        data["sensor_tamper"] = bool(parsed.pop("_sensor_tamper", False))
         data["details"] = parsed
         return data
 
