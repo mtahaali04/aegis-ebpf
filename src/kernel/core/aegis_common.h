@@ -31,6 +31,7 @@
 #define AEGIS_BLOCK_NONE          0
 #define AEGIS_BLOCK_SIGSTOP       1
 #define AEGIS_BLOCK_LSM_EPERM     2
+#define AEGIS_BLOCK_SIGKILL       3
 
 /* Shared ring-buffer event payload (strictly ordered via BPF_MAP_TYPE_RINGBUF) */
 struct aegis_event {
@@ -43,7 +44,8 @@ struct aegis_event {
     __u16 dport;
     __u8  blocked_in_kernel;
     __u8  block_method;
-    __u16 pad;
+    __u8  in_kernel_killed;
+    __u8  pad;
     __s32 flags;
     char  syscall[AEGIS_SYSCALL_NAME_LEN];
     char  comm[AEGIS_TASK_COMM_LEN];
@@ -57,6 +59,7 @@ struct aegis_filter_config {
     __u32 in_kernel_blocking;  /* 1 = call bpf_send_signal(SIGSTOP) on blocked/evasion hits */
     __u32 lsm_blocking;        /* 1 = return -EPERM from lsm/file_open on blocked paths */
     __u32 trace_all;           /* 0 = strict tracked_pids filtering; 1 = system-wide */
+    __u32 in_kernel_kill;      /* 1 = call bpf_send_signal(SIGKILL) on critical/evasion hits */
 };
 
 /* Fixed-size key for blocked_targets hash map */
@@ -70,6 +73,7 @@ struct aegis_kernel_stats {
     __u64 events_filtered;
     __u64 ringbuf_drops;
     __u64 in_kernel_blocks;
+    __u64 in_kernel_kills;
 };
 
 #endif /* AEGIS_COMMON_H */

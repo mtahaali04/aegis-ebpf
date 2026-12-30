@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Bell, Check, Download, Link2, Send, ShieldPlus } from "lucide-react";
+import { Bell, Check, Download, Flame, Link2, Send, ShieldPlus } from "lucide-react";
 
 const PROFILE_FILTERS = [
   { id: "all", label: "All Profiles" },
@@ -35,6 +35,9 @@ export default function RulesTab({
   generatedProfile,
   onGenerateBaseline,
   onApplyBaseline,
+  canaryStatus,
+  onToggleCanaries,
+  onSimulateCanaryTrip,
 }) {
   const [name, setName] = useState("");
   const [pattern, setPattern] = useState("");
@@ -83,15 +86,10 @@ export default function RulesTab({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
-      <div className="flex items-end justify-between gap-3 flex-wrap">
-        <div>
-          <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-            Live Rules Engine · rules.yaml
-          </div>
-          <h2 className="display-font m-0 mt-0.5 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
-            Policy &amp; Rule Studio
-          </h2>
-        </div>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <h2 className="display-font m-0 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
+          Policy &amp; Rule Studio
+        </h2>
         <span
           className="mono px-2.5 py-1 rounded-full text-[10.5px]"
           style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
@@ -228,17 +226,9 @@ export default function RulesTab({
         </section>
 
         <aside className="surface-panel p-4 flex flex-col gap-3">
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-              Hot-Reload Rule Creation
-            </div>
-            <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              Add Custom Watch Rule
-            </h3>
-            <p className="m-0 mt-1 text-[12px]" style={{ color: "var(--text-muted)" }}>
-              Applies immediately to active and upcoming sessions without restarting the server.
-            </p>
-          </div>
+          <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            Add Custom Watch Rule
+          </h3>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
@@ -348,16 +338,11 @@ export default function RulesTab({
       {/* Bottom Row: Automation & Hardening (Common Region) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
         <section className="surface-panel p-4 flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-                Real-Time Notifications
-              </div>
-              <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold inline-flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
-                <Bell className="w-3.5 h-3.5 text-[var(--accent)]" />
-                Webhook Alerts (Discord / Slack)
-              </h3>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="display-font m-0 text-[14px] font-semibold inline-flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+              <Bell className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Webhook Alerts (Discord / Slack)
+            </h3>
             <label htmlFor="aegis-webhook-enabled" className="inline-flex items-center gap-2 cursor-pointer text-[11px]" style={{ color: "var(--text-secondary)" }}>
               <input
                 id="aegis-webhook-enabled"
@@ -444,15 +429,10 @@ export default function RulesTab({
         </section>
 
         <section className="surface-panel p-4 flex flex-col gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
-                Least-Privilege Hardening
-              </div>
-              <h3 className="display-font m-0 mt-0.5 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
-                Generate Baseline Profile
-              </h3>
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Generate Baseline Profile
+            </h3>
             {activeBaseline && (
               <span
                 className="mono inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-semibold"
@@ -526,6 +506,78 @@ export default function RulesTab({
           )}
         </section>
       </div>
+
+      {/* Canary / Honeypot Tripwires Card */}
+      <section className="surface-panel p-4 flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Flame className="w-4 h-4 text-[var(--accent)]" />
+            <h3 className="display-font m-0 text-[14px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Canary Tripwires
+            </h3>
+            <span
+              className="mono px-2 py-0.5 rounded-full text-[9.5px] font-bold uppercase"
+              style={{
+                background: canaryStatus?.armed ? "var(--sem-emerald-soft)" : "var(--bg-well)",
+                border: `1px solid ${canaryStatus?.armed ? "rgba(16,185,129,0.45)" : "var(--hairline-strong)"}`,
+                color: canaryStatus?.armed ? "var(--emerald-text)" : "var(--text-muted)",
+              }}
+            >
+              {canaryStatus?.armed ? "ARMED" : "DISARMED"}
+            </span>
+            <span
+              className="mono tabular-nums px-2 py-0.5 rounded-full text-[10px]"
+              style={{ background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
+            >
+              Trips: {canaryStatus?.trip_count ?? 0}
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <label htmlFor="aegis-canary-toggle" className="inline-flex items-center gap-2 cursor-pointer text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              <input
+                id="aegis-canary-toggle"
+                name="canary_armed"
+                type="checkbox"
+                checked={Boolean(canaryStatus?.armed)}
+                onChange={(e) => onToggleCanaries?.(e.target.checked)}
+              />
+              <span>{canaryStatus?.armed ? "Armed" : "Arm decoys"}</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => onSimulateCanaryTrip?.("openat")}
+              className="btn-amber h-[29px] px-3 rounded text-[11.5px] cursor-pointer active:scale-[0.97] transition-transform duration-150"
+            >
+              Simulate Canary Trip
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          {(canaryStatus?.files || [
+            { id: "ssh_key", label: "Decoy SSH Private Key", canonical_path: "/tmp/.aegis_canary_id_rsa", mitre_open: "T1552.004 Private Keys" },
+            { id: "aws_creds", label: "Decoy AWS Credentials", canonical_path: "/tmp/.aegis_canary_aws_creds", mitre_open: "T1552.001 Credentials In Files" },
+          ]).map((f) => (
+            <div
+              key={f.id}
+              className="px-3 py-2 rounded-md flex items-center justify-between gap-2 text-[11px]"
+              style={{ background: "var(--bg-well)", border: "1px solid var(--hairline)" }}
+            >
+              <div className="min-w-0">
+                <div className="font-medium truncate" style={{ color: "var(--text-primary)" }}>{f.label}</div>
+                <div className="mono text-[10.5px] truncate" title={f.path || f.canonical_path} style={{ color: "var(--text-secondary)" }}>
+                  {f.canonical_path}
+                </div>
+              </div>
+              <span
+                className="mono px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0"
+                style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", color: "var(--accent)" }}
+              >
+                {f.mitre_open?.split(" ")[0] || "T1552"}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

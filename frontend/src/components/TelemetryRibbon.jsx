@@ -36,7 +36,7 @@ export default function TelemetryRibbon({
 
   return (
     <section
-      className="flex-none min-h-[44px] px-3.5 flex items-center justify-between gap-4 overflow-x-auto border-b"
+      className="flex-none min-h-[42px] px-4 flex items-center justify-between gap-4 overflow-x-auto border-b"
       style={{
         background: "var(--bg-panel)",
         borderColor: "var(--hairline)",
@@ -62,7 +62,7 @@ export default function TelemetryRibbon({
                 type="button"
                 onClick={() => onToggleStage(st.id)}
                 title={`${st.hint} · Click to filter`}
-                className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-all"
+                className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97]"
                 style={{
                   background: isImpact
                     ? "var(--sem-crimson-soft)"
@@ -106,7 +106,7 @@ export default function TelemetryRibbon({
               type="button"
               onClick={() => onToggleKpiFilter(k.key)}
               title={`Click to filter Event Stream to ${k.label}`}
-              className={`inline-flex items-baseline gap-2 px-2.5 py-1 rounded whitespace-nowrap cursor-pointer transition-all ${
+              className={`inline-flex items-baseline gap-2 px-2.5 py-1 rounded whitespace-nowrap cursor-pointer transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.97] ${
                 beamActive ? "border-beam-pill" : ""
               }`}
               style={{
@@ -144,6 +144,7 @@ export default function TelemetryRibbon({
         >
           <span
             className="mono inline-flex items-center h-[22px] px-2.5 rounded-full text-[10px] font-bold tracking-[0.1em]"
+            title={riskSubtext}
             style={{
               background: riskBg,
               color: riskFg,
@@ -151,9 +152,6 @@ export default function TelemetryRibbon({
             }}
           >
             {summary.risk}
-          </span>
-          <span className="mono hidden xl:inline text-[10.5px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-            {riskSubtext}
           </span>
         </div>
       </div>

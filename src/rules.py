@@ -124,6 +124,9 @@ class RuleStore:
         self._custom_rules: list[dict[str, Any]] = []
         self._stateful_rules: list[dict[str, Any]] = []
         self._active_baseline: dict[str, Any] | None = None
+        self._canary_manager: Any = None
+        self._watchdog: Any = None
+        self._on_persist: Any = None
         self._build_builtin_catalog()
         for sr in self._raw.get("stateful_rules") or []:
             if isinstance(sr, dict) and sr.get("steps"):
@@ -483,7 +486,22 @@ class RuleStore:
                     for s in self._stateful_rules
                 ]
                 self.rules_path.write_text(yaml.safe_dump(self._raw, sort_keys=False), encoding="utf-8")
+                on_persist = self._on_persist
+            if on_persist:
+                on_persist()
         return applied
+
+    def set_canary_manager(self, manager: Any) -> None:
+        with self._lock:
+            self._canary_manager = manager
+
+    def set_watchdog(self, watchdog: Any) -> None:
+        with self._lock:
+            self._watchdog = watchdog
+
+    def set_on_persist(self, callback: Any) -> None:
+        with self._lock:
+            self._on_persist = callback
 
     def apply_baseline_yaml(self, yaml_text: str, activate: bool = True) -> dict[str, Any]:
         """Parse and hot-reload an auto-generated AEGIS Baseline allowlist policy."""
@@ -885,10 +903,38 @@ class RuleEngine:
         args_str = str(details.get("args", ""))
         raw_call = format_raw_call(syscall, target, details)
 
+        canary_tripped = bool(enriched.get("canary_tripped", False))
+        sensor_tamper = bool(enriched.get("sensor_tamper", False))
+
         with self._lock:
+            # 0a. Sensor Self-Protection (Anti-Tamper Watchdog)
+            wd = self.store._watchdog
+            tamper_hit = wd.check_event_for_tamper(enriched) if wd is not None else None
+            # 0b. Canary / Honeypot Tripwire Files
+            cm = self.store._canary_manager
+            canary_hit = (
+                cm.matches(target)
+                if (cm is not None and (syscall in ("openat", "unlinkat") or category in ("file", "delete")))
+                else None
+            )
+
             # 1. Check live custom watch rules first so user-added rules take immediate priority.
             custom_hit = self.store.match_custom_rule(self.profile_name, syscall, target, args_str)
-            if custom_hit:
+            if tamper_hit:
+                sensor_tamper = True
+                severity = "CRITICAL"
+                risk_score = 100
+                rule_matched = tamper_hit["rule_matched"]
+                reason = tamper_hit["reason"]
+                mitre_tag = tamper_hit["mitre_tag"]
+            elif canary_hit:
+                canary_tripped = True
+                severity = "CRITICAL"
+                risk_score = 100
+                rule_matched = "canary_tripwire"
+                reason = f"CANARY TRIPPED: Unauthorized {syscall or category} on honeypot file '{target}'"
+                mitre_tag = canary_hit["mitre_delete"] if syscall == "unlinkat" else canary_hit["mitre_open"]
+            elif custom_hit:
                 severity = custom_hit["severity"]
                 risk_score = SEVERITY_SCORES.get(severity, 90)
                 if severity == "CRITICAL":
@@ -945,7 +991,7 @@ class RuleEngine:
             }
             st_rule, matched_steps = self._eval_stateful(rec, ts_ms)
             rule_type = "single"
-            if st_rule and not custom_hit:
+            if st_rule and not custom_hit and not canary_tripped and not sensor_tamper:
                 rule_type = "stateful"
                 st_sev = str(st_rule.get("severity", "CRITICAL")).upper()
                 if SEVERITY_RANK.get(st_sev, 0) >= SEVERITY_RANK.get(severity, 0):
@@ -959,9 +1005,16 @@ class RuleEngine:
                 enriched["stateful_rule_id"] = st_rule["id"]
                 enriched["stateful_rule_name"] = st_rule["name"]
 
-        blocked_in_kernel = bool(enriched.get("blocked_in_kernel", False))
-        block_method = str(enriched.get("block_method") or ("SIGSTOP" if blocked_in_kernel else "none"))
-        if blocked_in_kernel:
+        in_kernel_killed = bool(enriched.get("in_kernel_killed", False))
+        blocked_in_kernel = bool(enriched.get("blocked_in_kernel", False) or in_kernel_killed)
+        block_method = str(
+            enriched.get("block_method")
+            or ("SIGKILL" if in_kernel_killed else ("SIGSTOP" if blocked_in_kernel else "none"))
+        )
+        if in_kernel_killed or canary_tripped or sensor_tamper:
+            severity = "CRITICAL"
+            risk_score = 100
+        elif blocked_in_kernel:
             severity = "CRITICAL"
             risk_score = max(risk_score, 95)
 
@@ -982,7 +1035,10 @@ class RuleEngine:
         enriched["policy_profile"] = self.profile_name
         enriched["evasion"] = is_evasion
         enriched["blocked_in_kernel"] = blocked_in_kernel
+        enriched["in_kernel_killed"] = in_kernel_killed
         enriched["block_method"] = block_method
+        enriched["canary_tripped"] = canary_tripped
+        enriched["sensor_tamper"] = sensor_tamper
         return enriched
 
     @staticmethod

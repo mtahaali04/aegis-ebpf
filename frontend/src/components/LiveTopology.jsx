@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Pause, Play, Radar, Square } from "lucide-react";
+import { Archive, FileText, Radar } from "lucide-react";
 import { cubicPoint, eventResourceId, parentDirOf } from "../lib/telemetry";
 
 function routeEdge(ed, a, b, clearGutterX) {
@@ -74,7 +74,6 @@ function LiveTopology({
   speed,
   theme,
   pcbData,
-  onControlProcess,
   onClickHub,
   onClickProcessNode,
   onClickResourceNode,
@@ -123,24 +122,52 @@ function LiveTopology({
 
       const tgt = String(evt.target || "");
       if (!tgt) continue;
+      const isKillEvt = Boolean(evt.in_kernel_killed || evt.block_method === "SIGKILL");
+      const isBlockEvt = Boolean(
+        evt.blocked_in_kernel ||
+        evt.canary_tripped ||
+        evt.sensor_tamper ||
+        evt.block_method === "SIGSTOP" ||
+        evt.block_method === "LSM_EPERM"
+      );
       if (evt.category === "network") {
         const nk = `${pid}|${tgt}`;
         if (!netNodes.has(nk)) {
-          netNodes.set(nk, { pid, label: tgt, maxSeverity: evt.severity || "WARNING" });
-        } else if (evt.severity === "CRITICAL") {
-          netNodes.get(nk).maxSeverity = "CRITICAL";
+          netNodes.set(nk, {
+            pid,
+            label: tgt,
+            maxSeverity: evt.severity || "WARNING",
+            enforcedKill: isKillEvt,
+            enforcedBlock: isBlockEvt,
+          });
+        } else {
+          const entry = netNodes.get(nk);
+          if (evt.severity === "CRITICAL") entry.maxSeverity = "CRITICAL";
+          if (isKillEvt) entry.enforcedKill = true;
+          if (isBlockEvt) entry.enforcedBlock = true;
         }
       } else if (evt.category === "file" || evt.category === "delete") {
         const dir = parentDirOf(tgt);
         const gk = `${pid}|${dir}`;
         if (!fileGroups.has(gk)) {
-          fileGroups.set(gk, { pid, dir, files: new Set(), count: 0, maxSeverity: "INFO", singlePath: tgt });
+          fileGroups.set(gk, {
+            pid,
+            dir,
+            files: new Set(),
+            count: 0,
+            maxSeverity: "INFO",
+            singlePath: tgt,
+            enforcedKill: false,
+            enforcedBlock: false,
+          });
         }
         const g = fileGroups.get(gk);
         g.files.add(tgt);
         g.count += 1;
         if (evt.severity === "CRITICAL") g.maxSeverity = "CRITICAL";
         else if (evt.severity === "WARNING" && g.maxSeverity === "INFO") g.maxSeverity = "WARNING";
+        if (isKillEvt) g.enforcedKill = true;
+        if (isBlockEvt) g.enforcedBlock = true;
       }
     }
 
@@ -158,6 +185,8 @@ function LiveTopology({
         badgeCount: isBurst ? `${g.files.size} files` : null,
         tooltip: isBurst ? `${g.dir}/* (${g.files.size} unique files, ${g.count} syscalls)` : g.singlePath,
         severity: g.maxSeverity,
+        enforcedKill: g.enforcedKill,
+        enforcedBlock: g.enforcedBlock,
         fromPid: g.pid,
       });
     }
@@ -171,6 +200,8 @@ function LiveTopology({
         badgeCount: null,
         tooltip: `Outbound TCP: ${n.label}`,
         severity: n.maxSeverity,
+        enforcedKill: n.enforcedKill,
+        enforcedBlock: n.enforcedBlock,
         fromPid: n.pid,
       });
     }
@@ -227,7 +258,15 @@ function LiveTopology({
       }
     }
     for (const r of visibleResources) {
-      edges.push({ from: `p-${r.fromPid}`, to: r.id, pid: r.fromPid, sev: r.severity, kind: r.kind });
+      edges.push({
+        from: `p-${r.fromPid}`,
+        to: r.id,
+        pid: r.fromPid,
+        sev: r.severity,
+        kind: r.kind,
+        enforcedKill: Boolean(r.enforcedKill),
+        enforcedBlock: Boolean(r.enforcedBlock),
+      });
     }
 
     const hubW = 128;
@@ -353,9 +392,8 @@ function LiveTopology({
     const map = new Map();
     const placed = [];
     graph.edges.forEach((ed, idx) => {
-      const pState = (processStates[ed.pid] || "running").toLowerCase();
-      if (!(pState === "paused" || pState === "killed") || !ed.from.startsWith("p-")) return;
-      if (ed.kind === "proc") return;
+      if (!ed.enforcedKill && !ed.enforcedBlock) return;
+      if (!ed.from.startsWith("p-") || ed.kind === "proc") return;
       const a = graph.coords.get(ed.from);
       const b = graph.coords.get(ed.to);
       if (!a || !b) return;
@@ -437,12 +475,13 @@ function LiveTopology({
 
   return (
     <section
+      data-tour="live-topology"
       className="flex flex-col min-w-0 min-h-0 overflow-hidden h-[520px] lg:h-auto"
       style={{ background: "var(--bg-panel)" }}
     >
       {/* Header + Process Controls */}
       <div
-        className="flex-none min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap border-b"
+        className="flex-none min-h-[42px] px-4 py-2 flex items-center justify-between gap-2.5 flex-wrap border-b"
         style={{ background: "var(--bg-header)", borderColor: "var(--hairline)" }}
       >
         <div className="inline-flex items-center gap-2">
@@ -458,35 +497,12 @@ function LiveTopology({
         </div>
 
         <div className="inline-flex items-center gap-1.5">
-          {[
-            { action: "pause", label: "Pause", icon: Pause, title: "Pause selected process (SIGSTOP)" },
-            { action: "resume", label: "Resume", icon: Play, title: "Resume selected process (SIGCONT)" },
-            { action: "kill", label: "Kill", icon: Square, title: "Terminate selected process (SIGKILL)", danger: true },
-          ].map(({ action, label, icon: Icon, title, danger }) => (
-            <button
-              key={action}
-              type="button"
-              disabled={selectedPid === null}
-              title={title}
-              onClick={() => onControlProcess(action)}
-              className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
-              style={{
-                background: "var(--bg-control)",
-                border: `1px solid ${danger ? "rgba(239,68,68,0.32)" : "var(--hairline-strong)"}`,
-                color: danger ? "var(--crit-text)" : "var(--text-primary)",
-              }}
-            >
-              <Icon className="w-2.5 h-2.5 fill-current" />
-              {label}
-            </button>
-          ))}
-          <div className="w-px h-4 mx-0.5" style={{ background: "var(--hairline-strong)" }} />
           <button
             type="button"
             disabled={!activeSessionId}
             onClick={() => activeSessionId && window.open(`/api/sessions/${encodeURIComponent(activeSessionId)}/export?format=html`, "_blank")}
             title="Open print-ready Executive Forensic Report"
-            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
             style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
             <FileText className="w-3 h-3" />
@@ -497,10 +513,21 @@ function LiveTopology({
             disabled={!activeSessionId}
             onClick={() => activeSessionId && (window.location.href = `/api/sessions/${encodeURIComponent(activeSessionId)}/export?format=json`)}
             title="Download JSON report bundle"
-            className="mono inline-flex items-center h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            className="mono inline-flex items-center h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
             style={{ background: "var(--bg-control)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
             JSON
+          </button>
+          <button
+            type="button"
+            disabled={!activeSessionId}
+            onClick={() => activeSessionId && (window.location.href = `/api/sessions/${encodeURIComponent(activeSessionId)}/bundle`)}
+            title="Download signed forensic evidence bundle (.zip with SHA-256 manifest)"
+            className="inline-flex items-center gap-1 h-[24px] px-2 rounded text-[10.5px] font-semibold cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.97] transition-transform duration-150"
+            style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", color: "var(--accent)" }}
+          >
+            <Archive className="w-3 h-3" />
+            Evidence (.zip)
           </button>
         </div>
       </div>
@@ -508,7 +535,7 @@ function LiveTopology({
       {/* Dot-Matrix Radar Canvas + Interactive Animated SVG */}
       <div
         ref={canvasRef}
-        className={`topology-well flex-1 min-h-0 overflow-hidden flex items-center justify-center p-2.5 ${isPanning ? "panning" : ""}`}
+        className={`topology-well flex-1 min-h-0 overflow-hidden flex items-center justify-center p-3.5 ${isPanning ? "panning" : ""}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -615,35 +642,40 @@ function LiveTopology({
               const { d, start, end } = routed;
               const pState = (processStates[ed.pid] || "running").toLowerCase();
               const isFrozen = pState === "paused" || pState === "killed";
+              const isEdgeEnforced = Boolean(ed.enforcedKill || ed.enforcedBlock);
+              const haltPulse = isFrozen || isEdgeEnforced;
               const dimCls = spotlight.active && !spotlight.edgeIndices.has(idx) ? "dimmed" : "";
-              const stroke = isFrozen
-                ? pState === "killed" ? "#EF4444" : "#F59E0B"
-                : ed.sev === "CRITICAL" ? "#EF4444"
-                : ed.kind === "net" ? "#F59E0B"
-                : ed.kind === "file" ? "#38BDF8"
-                : "#10B981";
-              const glowId = isFrozen
-                ? pState === "killed" ? "glowCrimson" : "glowAmber"
-                : ed.sev === "CRITICAL" ? "glowCrimson"
-                : ed.kind === "net" ? "glowAmber"
-                : "glowEmerald";
+              const stroke = ed.enforcedKill || ed.sev === "CRITICAL"
+                ? "#EF4444"
+                : ed.enforcedBlock || ed.sev === "WARNING" || ed.kind === "net"
+                  ? "#F59E0B"
+                  : ed.kind === "file"
+                    ? "#38BDF8"
+                    : "#10B981";
+              const glowId = ed.enforcedKill || ed.sev === "CRITICAL"
+                ? "glowCrimson"
+                : ed.enforcedBlock || ed.sev === "WARNING" || ed.kind === "net"
+                  ? "glowAmber"
+                  : "glowEmerald";
               const bPt = badgeCoords.get(idx);
+              const badgeLabel = ed.enforcedKill ? "BLOCKED" : (pState === "killed" ? "BLOCKED" : "FROZEN");
+              const badgeColor = badgeLabel === "BLOCKED" ? "#EF4444" : "#F59E0B";
 
               return (
                 <g key={`${ed.from}-${ed.to}`}>
                   <path
                     id={pathId}
-                    className={`topo-edge ${isFrozen ? "frozen" : ""} ${dimCls}`}
+                    className={`topo-edge ${isEdgeEnforced ? "frozen" : ""} ${dimCls}`}
                     d={d}
                     fill="none"
                     stroke={stroke}
-                    strokeOpacity={isFrozen ? 0.58 : 0.34}
-                    strokeWidth={ed.sev === "CRITICAL" ? 1.8 : 1.35}
+                    strokeOpacity={isEdgeEnforced ? 0.62 : 0.36}
+                    strokeWidth={ed.sev === "CRITICAL" || isEdgeEnforced ? 1.8 : 1.35}
                     strokeLinejoin="round"
                   />
                   <circle cx={start.x} cy={start.y} r="2.1" fill={stroke} fillOpacity="0.85" className={`topo-edge ${dimCls}`} />
                   <circle cx={end.x} cy={end.y} r="2.1" fill={stroke} fillOpacity="0.85" className={`topo-edge ${dimCls}`} />
-                  {!isFrozen && !reducedMotion && (
+                  {!haltPulse && !reducedMotion && (
                     <>
                       <path
                         className={`topo-edge-pulse ${dimCls}`}
@@ -671,21 +703,21 @@ function LiveTopology({
                         height="20"
                         rx="10"
                         fill={isDark ? "#09090B" : "#FFFFFF"}
-                        stroke={pState === "killed" ? "#EF4444" : "#F59E0B"}
+                        stroke={badgeColor}
                         strokeWidth="1.25"
                       />
-                      <circle cx={bPt.x - 24} cy={bPt.y} r="2.6" fill={pState === "killed" ? "#EF4444" : "#F59E0B"} />
+                      <circle cx={bPt.x - 24} cy={bPt.y} r="2.6" fill={badgeColor} />
                       <text
                         x={bPt.x + 5}
                         y={bPt.y + 3}
                         textAnchor="middle"
-                        fill={pState === "killed" ? "#EF4444" : "#F59E0B"}
+                        fill={badgeColor}
                         fontFamily="JetBrains Mono, monospace"
                         fontSize="8"
                         fontWeight="700"
                         letterSpacing="0.06em"
                       >
-                        {pState === "killed" ? "BLOCKED" : "FROZEN"}
+                        {badgeLabel}
                       </text>
                     </g>
                   )}
@@ -764,7 +796,7 @@ function LiveTopology({
                   </text>
                   <rect x="122" y="10" width="58" height="19" rx="4" fill={sBg} stroke={sColor} strokeWidth="0.9" />
                   <text x="151" y="22.5" textAnchor="middle" fill={isDark ? sColor : (pState === "killed" ? "#B91C1C" : pState === "paused" ? "#B45309" : "#047857")} fontFamily="JetBrains Mono, monospace" fontSize="8" fontWeight="700" letterSpacing="0.05em">
-                    {pState.toUpperCase()}
+                    {pState === "killed" ? "KILLED" : pState === "paused" ? "FROZEN" : "RUNNING"}
                   </text>
                   <line x1="12" y1="35" x2={c.w - 12} y2="35" stroke={divider} strokeWidth="1" />
                   <text x="12" y="49" fill={textMuted} fontFamily="JetBrains Mono, monospace" fontSize="10">
@@ -780,9 +812,25 @@ function LiveTopology({
             {/* Resource Nodes (FILE / DIR BURST / SOCKET) */}
             {graph.visibleResources.map((r) => {
               const c = graph.coords.get(r.id);
-              const col = r.kind === "net" ? (isDark ? "#F59E0B" : "#2563EB") : "#DC2626";
-              const tagCol = r.kind === "net" ? (isDark ? "#F59E0B" : "#1D4ED8") : (isDark ? "#EF4444" : "#B91C1C");
-              const ambient = r.kind === "net" ? "nodeGlowAmber" : "nodeGlowCrimson";
+              const isThreatRes = Boolean(r.enforcedKill || r.enforcedBlock || r.severity === "CRITICAL");
+              const isWarnRes = !isThreatRes && r.severity === "WARNING";
+              const col = isThreatRes
+                ? "#DC2626"
+                : r.kind === "net"
+                  ? (isDark ? "#F59E0B" : "#2563EB")
+                  : isWarnRes
+                    ? "#F59E0B"
+                    : "#38BDF8";
+              const tagCol = isThreatRes
+                ? (isDark ? "#EF4444" : "#B91C1C")
+                : r.kind === "net"
+                  ? (isDark ? "#F59E0B" : "#1D4ED8")
+                  : isWarnRes
+                    ? (isDark ? "#F59E0B" : "#B45309")
+                    : (isDark ? "#38BDF8" : "#0369A1");
+              const ambient = isThreatRes
+                ? "nodeGlowCrimson"
+                : (isWarnRes || r.kind === "net" ? "nodeGlowAmber" : "nodeGlowEmerald");
               const tag = r.kind === "net" ? "SOCKET" : r.badgeCount ? "DIR BURST" : "FILE";
               const shortLbl = r.label.length > 26 ? `…${r.label.slice(-25)}` : r.label;
               const dimCls = spotlight.active && !spotlight.nodes.has(r.id) ? "dimmed" : "";
@@ -828,20 +876,20 @@ function LiveTopology({
 
       {/* Legend */}
       <div
-        className="flex-none flex items-center gap-3.5 px-3 py-1 text-[10px] border-t"
+        className="flex-none flex items-center gap-4 px-4 py-1.5 text-[10.5px] border-t"
         style={{ background: "var(--bg-header)", borderColor: "var(--hairline)", color: "var(--text-muted)" }}
       >
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />Running</span>
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />Frozen</span>
         <span className="inline-flex items-center gap-1.5"><i className="w-1.5 h-1.5 rounded-full bg-[#EF4444]" />Killed / Alert</span>
-        <span className="mono ml-auto text-[9.5px] hidden sm:inline" style={{ color: "var(--text-dim)" }}>
-          Hover to trace · Click Hub/PID/File · Drag/scroll
+        <span className="ml-auto text-[10px] hidden sm:inline" style={{ color: "var(--text-dim)" }}>
+          Drag to pan, scroll to zoom
         </span>
       </div>
 
       {/* Balanced Flush Bottom /proc PCB & FD Inspector */}
       <div
-        className="flex-none min-h-[168px] max-h-[216px] px-3.5 py-2.5 flex flex-col justify-center gap-2 border-t overflow-hidden"
+        className="flex-none min-h-[176px] max-h-[224px] px-4 py-3 flex flex-col justify-center gap-2.5 border-t overflow-hidden"
         style={{
           background: "var(--bg-inspector)",
           borderColor: "var(--hairline-strong)",

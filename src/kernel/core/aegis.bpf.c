@@ -25,6 +25,10 @@
 #define SIGSTOP 19
 #endif
 
+#ifndef SIGKILL
+#define SIGKILL 9
+#endif
+
 #ifndef EPERM
 #define EPERM 1
 #endif
@@ -95,6 +99,20 @@ struct {
     __type(value, struct aegis_path_buf);
 } path_scratch SEC(".maps");
 
+/* Per-PID rapid unlinkat burst state (ransomware wipe detection in kernel) */
+struct aegis_unlink_state {
+    __u64 window_start_ns;
+    __u32 count;
+    __u32 pad;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u32);
+    __type(value, struct aegis_unlink_state);
+} unlink_burst SEC(".maps");
+
 /* Per-CPU key scratch buffer for blocked_targets hash lookups */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -130,6 +148,14 @@ static __always_inline void stat_inc_block(void)
     struct aegis_kernel_stats *st = get_stats();
     if (st) {
         st->in_kernel_blocks++;
+    }
+}
+
+static __always_inline void stat_inc_kill(void)
+{
+    struct aegis_kernel_stats *st = get_stats();
+    if (st) {
+        st->in_kernel_kills++;
     }
 }
 
@@ -245,6 +271,8 @@ static __always_inline int is_blocked_target(const char *path)
         return 1;
     if (contains_token(path, "/.env", 5))
         return 1;
+    if (contains_token(path, ".kdbx", 5))
+        return 1;
     return 0;
 }
 
@@ -288,7 +316,8 @@ static __always_inline void emit_event(
     const char *target,
     const char *args,
     __u8 blocked,
-    __u8 block_method)
+    __u8 block_method,
+    __u8 killed)
 {
     struct aegis_kernel_stats *st = get_stats();
     struct aegis_event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
@@ -307,6 +336,7 @@ static __always_inline void emit_event(
     e->dport = dport;
     e->blocked_in_kernel = blocked;
     e->block_method = block_method;
+    e->in_kernel_killed = killed;
     e->pad = 0;
     e->flags = flags;
     e->syscall[0] = '\0';
@@ -357,7 +387,7 @@ int aegis_sched_exit(struct trace_event_raw_sched_process_template *ctx)
         return 0;
 
     __u32 ppid = get_current_ppid();
-    emit_event(AEGIS_EVT_EXIT, "exit", pid, ppid, 0, 0, 0, NULL, NULL, 0, AEGIS_BLOCK_NONE);
+    emit_event(AEGIS_EVT_EXIT, "exit", pid, ppid, 0, 0, 0, NULL, NULL, 0, AEGIS_BLOCK_NONE, 0);
     bpf_map_delete_elem(&tracked_pids, &pid);
     return 0;
 }
@@ -389,12 +419,22 @@ int aegis_enter_openat(struct trace_event_raw_sys_enter *ctx)
     }
 
     __u8 blocked = 0;
+    __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && cfg->in_kernel_blocking && is_blocked_target(pb->buf)) {
-        bpf_send_signal(SIGSTOP);
-        stat_inc_block();
-        blocked = 1;
-        method = AEGIS_BLOCK_SIGSTOP;
+    if (cfg && is_blocked_target(pb->buf)) {
+        if (cfg->in_kernel_kill) {
+            bpf_send_signal(SIGKILL);
+            stat_inc_kill();
+            stat_inc_block();
+            blocked = 1;
+            killed = 1;
+            method = AEGIS_BLOCK_SIGKILL;
+        } else if (cfg->in_kernel_blocking) {
+            bpf_send_signal(SIGSTOP);
+            stat_inc_block();
+            blocked = 1;
+            method = AEGIS_BLOCK_SIGSTOP;
+        }
     }
 
     emit_event(
@@ -408,7 +448,8 @@ int aegis_enter_openat(struct trace_event_raw_sys_enter *ctx)
         pb->buf,
         NULL,
         blocked,
-        method);
+        method,
+        killed);
     return 0;
 }
 
@@ -439,7 +480,7 @@ int aegis_enter_execve(struct trace_event_raw_sys_enter *ctx)
             bpf_probe_read_user_str(arg1_buf, sizeof(arg1_buf), arg1);
     }
 
-    emit_event(AEGIS_EVT_EXECVE, "execve", pid, ppid, 0, 0, 0, pb->buf, arg1_buf, 0, AEGIS_BLOCK_NONE);
+    emit_event(AEGIS_EVT_EXECVE, "execve", pid, ppid, 0, 0, 0, pb->buf, arg1_buf, 0, AEGIS_BLOCK_NONE, 0);
     return 0;
 }
 
@@ -463,12 +504,41 @@ int aegis_enter_unlinkat(struct trace_event_raw_sys_enter *ctx)
 
     struct aegis_filter_config *cfg = get_cfg();
     __u8 blocked = 0;
+    __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && cfg->in_kernel_blocking && is_blocked_target(pb->buf)) {
-        bpf_send_signal(SIGSTOP);
-        stat_inc_block();
-        blocked = 1;
-        method = AEGIS_BLOCK_SIGSTOP;
+
+    /* Per-PID sliding 5s unlinkat burst counter (triggers enforcement at >=3 rapid deletes) */
+    __u8 burst_hit = 0;
+    __u64 now_ns = bpf_ktime_get_ns();
+    struct aegis_unlink_state *ust = bpf_map_lookup_elem(&unlink_burst, &pid);
+    if (!ust) {
+        struct aegis_unlink_state init = { .window_start_ns = now_ns, .count = 1, .pad = 0 };
+        bpf_map_update_elem(&unlink_burst, &pid, &init, BPF_ANY);
+    } else {
+        if ((now_ns - ust->window_start_ns) > 5000000000ULL) {
+            ust->window_start_ns = now_ns;
+            ust->count = 1;
+        } else {
+            ust->count += 1;
+        }
+        if (ust->count >= 3)
+            burst_hit = 1;
+    }
+
+    if (cfg && (is_blocked_target(pb->buf) || burst_hit)) {
+        if (cfg->in_kernel_kill) {
+            bpf_send_signal(SIGKILL);
+            stat_inc_kill();
+            stat_inc_block();
+            blocked = 1;
+            killed = 1;
+            method = AEGIS_BLOCK_SIGKILL;
+        } else if (cfg->in_kernel_blocking) {
+            bpf_send_signal(SIGSTOP);
+            stat_inc_block();
+            blocked = 1;
+            method = AEGIS_BLOCK_SIGSTOP;
+        }
     }
 
     emit_event(
@@ -482,7 +552,8 @@ int aegis_enter_unlinkat(struct trace_event_raw_sys_enter *ctx)
         pb->buf,
         NULL,
         blocked,
-        method);
+        method,
+        killed);
     return 0;
 }
 
@@ -514,7 +585,8 @@ int BPF_KPROBE(aegis_tcp_v4_connect, struct sock *sk, struct sockaddr *uaddr, in
         NULL,
         NULL,
         0,
-        AEGIS_BLOCK_NONE);
+        AEGIS_BLOCK_NONE,
+        0);
     return 0;
 }
 
@@ -540,8 +612,16 @@ int aegis_enter_memfd_create(struct trace_event_raw_sys_enter *ctx)
 
     struct aegis_filter_config *cfg = get_cfg();
     __u8 blocked = 0;
+    __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && cfg->in_kernel_blocking) {
+    if (cfg && cfg->in_kernel_kill) {
+        bpf_send_signal(SIGKILL);
+        stat_inc_kill();
+        stat_inc_block();
+        blocked = 1;
+        killed = 1;
+        method = AEGIS_BLOCK_SIGKILL;
+    } else if (cfg && cfg->in_kernel_blocking) {
         bpf_send_signal(SIGSTOP);
         stat_inc_block();
         blocked = 1;
@@ -559,7 +639,8 @@ int aegis_enter_memfd_create(struct trace_event_raw_sys_enter *ctx)
         pb->buf,
         "T1620 fileless RAM staging",
         blocked,
-        method);
+        method,
+        killed);
     return 0;
 }
 
@@ -584,8 +665,16 @@ int aegis_enter_execveat(struct trace_event_raw_sys_enter *ctx)
     __s32 flags = (__s32)ctx->args[4];
     struct aegis_filter_config *cfg = get_cfg();
     __u8 blocked = 0;
+    __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && cfg->in_kernel_blocking) {
+    if (cfg && cfg->in_kernel_kill) {
+        bpf_send_signal(SIGKILL);
+        stat_inc_kill();
+        stat_inc_block();
+        blocked = 1;
+        killed = 1;
+        method = AEGIS_BLOCK_SIGKILL;
+    } else if (cfg && cfg->in_kernel_blocking) {
         bpf_send_signal(SIGSTOP);
         stat_inc_block();
         blocked = 1;
@@ -604,7 +693,8 @@ int aegis_enter_execveat(struct trace_event_raw_sys_enter *ctx)
         pb->buf[0] ? pb->buf : "/proc/self/fd/memfd",
         note,
         blocked,
-        method);
+        method,
+        killed);
     return 0;
 }
 
@@ -624,8 +714,16 @@ int aegis_io_uring_submit(void *ctx)
 
     struct aegis_filter_config *cfg = get_cfg();
     __u8 blocked = 0;
+    __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && cfg->in_kernel_blocking) {
+    if (cfg && cfg->in_kernel_kill) {
+        bpf_send_signal(SIGKILL);
+        stat_inc_kill();
+        stat_inc_block();
+        blocked = 1;
+        killed = 1;
+        method = AEGIS_BLOCK_SIGKILL;
+    } else if (cfg && cfg->in_kernel_blocking) {
         bpf_send_signal(SIGSTOP);
         stat_inc_block();
         blocked = 1;
@@ -643,7 +741,8 @@ int aegis_io_uring_submit(void *ctx)
         "io_uring:sqe_submit",
         "async io_uring syscall bypass",
         blocked,
-        method);
+        method,
+        killed);
     return 0;
 }
 
@@ -687,7 +786,8 @@ int BPF_PROG(aegis_lsm_file_open, struct file *file)
             pb->buf,
             "LSM file_open denied (-EPERM)",
             1,
-            AEGIS_BLOCK_LSM_EPERM);
+            AEGIS_BLOCK_LSM_EPERM,
+            0);
         return -EPERM;
     }
     return 0;

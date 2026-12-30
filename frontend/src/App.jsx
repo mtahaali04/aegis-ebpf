@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { useAegisTelemetry } from "./hooks/useAegisTelemetry";
 import NavRail from "./components/NavRail";
@@ -10,12 +10,25 @@ import FlightRecorder from "./components/FlightRecorder";
 import AnalyticsTab from "./components/AnalyticsTab";
 import RulesTab from "./components/RulesTab";
 import KernelTab from "./components/KernelTab";
+import OverviewTab from "./components/OverviewTab";
 import FreezeModal from "./components/FreezeModal";
 import TriageDrawer from "./components/TriageDrawer";
+import GuidedTour from "./components/GuidedTour";
 import { matchesEventFilters, selectBestEvent } from "./lib/telemetry";
 
 export default function App() {
   const t = useAegisTelemetry();
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+
+  const startTour = useCallback(() => {
+    setTourStep(0);
+    setTourOpen(true);
+  }, []);
+
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+  }, []);
 
   const applyFilterFocus = useCallback(
     (nextFilters, pin) => {
@@ -159,6 +172,21 @@ export default function App() {
     [applyFilterFocus, t]
   );
 
+  const inspectThreatInMonitor = useCallback(
+    ({ event = null, pid = null, openReplay = false } = {}) => {
+      t.switchTab("monitor");
+      if (event) {
+        t.selectEventRow(event);
+      } else if (pid != null) {
+        handleClickProcessNode(Number(pid));
+      }
+      if (openReplay && t.events.length > 0) {
+        t.scrubToIndex(Math.max(1, t.events.length - 1));
+      }
+    },
+    [handleClickProcessNode, t]
+  );
+
   const enabledRulesCount = t.rules.filter((r) => r.enabled).length;
 
   return (
@@ -197,10 +225,90 @@ export default function App() {
             onRunScenario={(sc) => t.startSession({ scenarioOverride: sc })}
             autoFreeze={t.autoFreeze}
             onToggleAutoFreeze={t.updateAutoFreeze}
+            canaryArmed={Boolean(t.canaryStatus?.armed)}
+            hostHealth={t.hostHealth}
+            onStartTour={startTour}
           />
 
+          <AnimatePresence initial={false}>
+            {(t.tamperAlert || t.watchdogStatus?.tamper_detected) && (
+              <motion.div
+                role="alert"
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                className="flex-none px-3.5 py-2 flex items-center justify-between gap-3 flex-wrap border-b z-14"
+                style={{
+                  background: "var(--sem-crimson-soft)",
+                  borderColor: "rgba(239,68,68,0.55)",
+                  color: "var(--crit-text)",
+                }}
+              >
+                <div className="mono text-[11px] flex items-center gap-2 min-w-0 flex-wrap">
+                  <span className="font-bold">CRITICAL: SENSOR TAMPERING</span>
+                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-bold" style={{ border: "1px solid rgba(239,68,68,0.5)" }}>
+                    T1562.001
+                  </span>
+                  <span className="truncate">
+                    {String((t.tamperAlert || t.watchdogStatus?.latest_alert)?.reason || "Unauthorized modification or probe detected.").replace(/^CRITICAL:\s*SENSOR TAMPERING\s*[—-]\s*/i, "")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={t.acknowledgeTamper}
+                  className="mono h-[24px] px-2.5 rounded text-[10px] font-semibold cursor-pointer shrink-0 active:scale-[0.97] transition-transform duration-150"
+                  style={{
+                    background: "var(--bg-header)",
+                    border: "1px solid rgba(239,68,68,0.5)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  Dismiss
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence mode="wait" initial={false}>
+          {t.activeTab === "overview" && (
+            <motion.div
+              key="tab-overview"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <OverviewTab
+                events={t.events}
+                summary={t.summary}
+                activeSessionId={t.activeSessionId}
+                profile={t.profile}
+                mode={t.mode}
+                hostHealth={t.hostHealth}
+                kernelStatus={t.kernelStatus}
+                benchmarkResult={t.benchmarkResult}
+                canaryStatus={t.canaryStatus}
+                watchdogStatus={t.watchdogStatus}
+                tamperAlert={t.tamperAlert}
+                onUpdateKernelConfig={t.updateKernelConfig}
+                onToggleCanaries={t.toggleCanaries}
+                onOpenMonitor={inspectThreatInMonitor}
+                onSwitchTab={t.switchTab}
+              />
+            </motion.div>
+          )}
+
           {t.activeTab === "monitor" && (
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <motion.div
+              key="tab-monitor"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
               <TelemetryRibbon
                 killChain={t.killChain}
                 summary={t.summary}
@@ -231,13 +339,14 @@ export default function App() {
                   replayIndex={t.replayIndex}
                   userPinnedEvent={t.userPinnedEvent}
                   profile={t.profile}
+                  processStates={t.effectiveProcessStates}
                   onAnalyzeThreat={t.runThreatTriage}
                   onControlProcess={t.controlProcess}
                 />
 
                 <LiveTopology
                   displayedEvents={t.displayedEvents}
-                  processStates={t.processStates}
+                  processStates={t.effectiveProcessStates}
                   selectedPid={t.selectedPid}
                   selectedEvent={t.selectedEvent}
                   userPinnedEvent={t.userPinnedEvent}
@@ -245,8 +354,7 @@ export default function App() {
                   activeSessionId={t.activeSessionId}
                   speed={t.speed}
                   theme={t.theme}
-                  pcbData={t.pcbData}
-                  onControlProcess={t.controlProcess}
+                  pcbData={t.effectivePcbData}
                   onClickHub={() => {
                     t.switchTab("kernel");
                     t.showToast("Opened eBPF Kernel Inspector.");
@@ -270,52 +378,92 @@ export default function App() {
                 speed={t.speed}
                 onSetSpeed={t.setPlaybackSpeed}
                 onToggleReplay={t.toggleReplay}
+                onStepBack={t.stepReplayBack}
+                onStepForward={t.stepReplayForward}
                 onScrub={t.scrubToIndex}
                 onReturnLive={t.returnToLive}
                 onShowToast={t.showToast}
               />
-            </div>
+            </motion.div>
           )}
 
           {t.activeTab === "analytics" && (
-            <AnalyticsTab
-              displayedEvents={t.displayedEvents}
-              subtab={t.analyticsSubtab}
-              setSubtab={t.setAnalyticsSubtab}
-              sessionsList={t.sessionsList}
-              diffData={t.diffData}
-              onRunQuickDiff={t.runQuickDiff}
-              onRunCustomDiff={t.runCustomDiff}
-              activeBaseline={t.activeBaseline}
-              generatedProfile={t.generatedProfile}
-              onGenerateBaseline={t.generateBaselineProfile}
-              onApplyBaseline={t.applyBaselineProfile}
-              theme={t.theme}
-            />
+            <motion.div
+              key="tab-analytics"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <AnalyticsTab
+                displayedEvents={t.displayedEvents}
+                subtab={t.analyticsSubtab}
+                setSubtab={t.setAnalyticsSubtab}
+                sessionsList={t.sessionsList}
+                activeSessionId={t.activeSessionId}
+                diffData={t.diffData}
+                onRunQuickDiff={t.runQuickDiff}
+                onRunCustomDiff={t.runCustomDiff}
+                theme={t.theme}
+              />
+            </motion.div>
           )}
 
           {t.activeTab === "rules" && (
-            <RulesTab
-              rules={t.rules}
-              ruleProfileFilter={t.ruleProfileFilter}
-              setRuleProfileFilter={t.setRuleProfileFilter}
-              onToggleRule={t.toggleRule}
-              onAddCustomRule={t.addCustomRule}
-              onShowToast={t.showToast}
-              webhookConfig={t.webhookConfig}
-              onSaveWebhook={t.saveWebhookConfig}
-              onTestWebhook={t.sendTestWebhook}
-              sessionsList={t.sessionsList}
-              activeBaseline={t.activeBaseline}
-              generatedProfile={t.generatedProfile}
-              onGenerateBaseline={t.generateBaselineProfile}
-              onApplyBaseline={t.applyBaselineProfile}
-            />
+            <motion.div
+              key="tab-rules"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <RulesTab
+                rules={t.rules}
+                ruleProfileFilter={t.ruleProfileFilter}
+                setRuleProfileFilter={t.setRuleProfileFilter}
+                onToggleRule={t.toggleRule}
+                onAddCustomRule={t.addCustomRule}
+                onShowToast={t.showToast}
+                webhookConfig={t.webhookConfig}
+                onSaveWebhook={t.saveWebhookConfig}
+                onTestWebhook={t.sendTestWebhook}
+                sessionsList={t.sessionsList}
+                activeBaseline={t.activeBaseline}
+                generatedProfile={t.generatedProfile}
+                onGenerateBaseline={t.generateBaselineProfile}
+                onApplyBaseline={t.applyBaselineProfile}
+                canaryStatus={t.canaryStatus}
+                onToggleCanaries={t.toggleCanaries}
+                onSimulateCanaryTrip={t.simulateCanaryTrip}
+              />
+            </motion.div>
           )}
 
           {t.activeTab === "kernel" && (
-            <KernelTab kernelStatus={t.kernelStatus} onUpdateKernelConfig={t.updateKernelConfig} />
+            <motion.div
+              key="tab-kernel"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <KernelTab
+                kernelStatus={t.kernelStatus}
+                hostHealth={t.hostHealth}
+                onUpdateKernelConfig={t.updateKernelConfig}
+                benchmarkResult={t.benchmarkResult}
+                benchmarkRunning={t.benchmarkRunning}
+                onRunBenchmark={t.runBenchmark}
+                watchdogStatus={t.watchdogStatus}
+                onSimulateTamper={t.simulateTamper}
+                canaryStatus={t.canaryStatus}
+              />
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
       </div>
 
@@ -329,6 +477,15 @@ export default function App() {
         triageState={t.triageState}
         onClose={t.closeTriage}
         onApplyRuleYaml={t.applyRecommendedRuleYaml}
+      />
+
+      <GuidedTour
+        open={tourOpen}
+        stepIndex={tourStep}
+        onStepChange={setTourStep}
+        onClose={closeTour}
+        activeTab={t.activeTab}
+        onSwitchTab={t.switchTab}
       />
 
       <AnimatePresence>
