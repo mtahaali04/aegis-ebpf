@@ -1,8 +1,9 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Activity, BarChart3, Cpu, Moon, Shield, ShieldCheck, Sun } from "lucide-react";
+import { Activity, BarChart3, Cpu, LayoutDashboard, Moon, Shield, ShieldCheck, Sun } from "lucide-react";
 
 const TABS = [
+  { id: "overview", label: "Overview", title: "Executive Overview", icon: LayoutDashboard },
   { id: "monitor", label: "Monitor", title: "Live Monitor", icon: Activity },
   { id: "analytics", label: "Analytics", title: "Analytics & Session Diff", icon: BarChart3 },
   { id: "rules", label: "Rules", title: "Policy & Rule Studio", icon: ShieldCheck },

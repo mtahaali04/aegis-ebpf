@@ -40,6 +40,8 @@ BLOCKED_SENSITIVE_MARKERS = (
     "/etc/shadow",
     ".aegis_canary_id_rsa",
     ".aegis_canary_aws_creds",
+    "rules.yaml",
+    ".kdbx",
 )
 EVASION_SYSCALLS = ("memfd_create", "execveat", "io_uring_submit_req")
 
@@ -365,8 +367,39 @@ class EventCollector:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def _should_enforce_in_kernel(self, evaluated: dict[str, Any]) -> bool:
+        """Return True when evaluated event warrants active in-kernel SIGKILL/SIGSTOP."""
+        if (
+            evaluated.get("in_kernel_killed")
+            or evaluated.get("blocked_in_kernel")
+            or evaluated.get("canary_tripped")
+            or evaluated.get("sensor_tamper")
+            or evaluated.get("evasion")
+        ):
+            return True
+        if evaluated.get("stateful_rule_id") == "stateful_ransomware_staging_wipe":
+            return True
+        if evaluated.get("rule_matched") == "rapid_deletion_burst":
+            # Wait for the 3rd rapid deletion when stateful ransomware chain is active,
+            # or enforce immediately if that stateful rule is disabled.
+            st_rules = self.rule_engine.store.list_stateful_rules(only_enabled=True)
+            if not any(r.get("id") == "stateful_ransomware_staging_wipe" for r in st_rules):
+                return True
+        tgt_low = str(evaluated.get("target") or "").lower()
+        sc_low = str(evaluated.get("syscall") or "").lower()
+        if sc_low in EVASION_SYSCALLS or any(m in tgt_low for m in BLOCKED_SENSITIVE_MARKERS):
+            return True
+        mitre = str(evaluated.get("mitre_tag") or "")
+        if (
+            evaluated.get("severity") == "CRITICAL"
+            and evaluated.get("rule_matched") in ("sensitive_path_critical", "sensitive_file_deleted")
+            and ("T1486" in mitre or "T1552" in mitre)
+        ):
+            return True
+        return False
+
     def _emit_and_defend(self, raw_event: dict[str, Any]) -> bool:
-        """Evaluate, emit, and optionally auto-freeze the offending PID.
+        """Evaluate, emit, and optionally enforce In-Kernel SIGKILL/SIGSTOP or Auto-Freeze.
 
         Returns False if the process was killed and the session loop should stop.
         """
@@ -374,14 +407,43 @@ class EventCollector:
         pid = int(evaluated.get("pid", 0))
         with self._lock:
             self._active_pids.add(pid)
-            should_freeze = (
-                self.auto_freeze
-                and evaluated.get("severity") == "CRITICAL"
-                and pid not in self._allowlisted_pids
-            )
+            kill_on = self.in_kernel_kill
+            blk_on = self.in_kernel_blocking
+            freeze_on = self.auto_freeze
+            allowlisted = pid in self._allowlisted_pids
+
+        enforce_hit = self._should_enforce_in_kernel(evaluated)
+        killed_now = False
+        should_freeze = False
+
+        if kill_on and enforce_hit:
+            if not evaluated.get("in_kernel_killed"):
+                evaluated["in_kernel_killed"] = True
+                evaluated["blocked_in_kernel"] = True
+                evaluated["block_method"] = "SIGKILL"
+                evaluated["severity"] = "CRITICAL"
+                evaluated["risk_score"] = 100
+                if self.on_kernel_stats:
+                    self.on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
+            killed_now = True
+        elif blk_on and enforce_hit:
+            if not evaluated.get("blocked_in_kernel"):
+                evaluated["blocked_in_kernel"] = True
+                evaluated["block_method"] = "SIGSTOP"
+                if self.on_kernel_stats:
+                    self.on_kernel_stats({"delta_blocks": 1})
+        elif freeze_on and evaluated.get("severity") == "CRITICAL" and not allowlisted:
+            if not evaluated.get("blocked_in_kernel"):
+                evaluated["blocked_in_kernel"] = True
+                evaluated["block_method"] = "SIGSTOP"
+            should_freeze = True
 
         if self.on_event:
             self.on_event(self.session_id, evaluated)
+
+        if killed_now:
+            self.controller.kill(pid)
+            return False
 
         if should_freeze:
             self.controller.pause(pid)
@@ -649,41 +711,12 @@ class EventCollector:
 
                 with self._lock:
                     flt_on = self.filtering_enabled
-                    blk_on = self.in_kernel_blocking
-                    kill_on = self.in_kernel_kill
 
                 # Simulate in-kernel loader noise suppression without dropping deterministic events
                 if flt_on and self.on_kernel_stats:
                     self.on_kernel_stats({"delta_filtered": 3})
 
-                tgt_low = str(event.get("target") or "").lower()
-                sc_low = str(event.get("syscall") or "").lower()
-                cm = self.rule_engine.store._canary_manager
-                canary_hit = cm.matches(event.get("target", "")) if cm is not None else None
-                matches_enforced_hit = (
-                    sc_low in EVASION_SYSCALLS
-                    or any(m in tgt_low for m in BLOCKED_SENSITIVE_MARKERS)
-                    or canary_hit is not None
-                )
-                killed_now = False
-                if kill_on and matches_enforced_hit:
-                    event["in_kernel_killed"] = True
-                    event["blocked_in_kernel"] = True
-                    event["block_method"] = "SIGKILL"
-                    killed_now = True
-                    if self.on_kernel_stats:
-                        self.on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
-                elif blk_on and matches_enforced_hit:
-                    event["blocked_in_kernel"] = True
-                    event["block_method"] = "SIGSTOP"
-                    if self.on_kernel_stats:
-                        self.on_kernel_stats({"delta_blocks": 1})
-
                 keep_going = self._emit_and_defend(event)
-                if killed_now:
-                    self.controller.kill(pid)
-                    final_status = "killed"
-                    break
                 if not keep_going:
                     final_status = "killed"
                     break
@@ -728,6 +761,11 @@ class EventCollector:
                 bufsize=1,
             )
             self._send_agent_cmd({"cmd": "ignore_pid", "pid": os.getpid()})
+            self.push_block_target(str(self.rule_engine.rules_path))
+            cm = self.rule_engine.store._canary_manager
+            if cm is not None and cm.armed:
+                for p in cm.get_watched_paths():
+                    self.push_block_target(p)
             with self._lock:
                 self._active_pids.add(self.target_pid)
 

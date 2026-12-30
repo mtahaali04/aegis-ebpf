@@ -36,7 +36,7 @@ export default function TelemetryRibbon({
 
   return (
     <section
-      className="flex-none min-h-[44px] px-3.5 flex items-center justify-between gap-4 overflow-x-auto border-b"
+      className="flex-none min-h-[42px] px-4 flex items-center justify-between gap-4 overflow-x-auto border-b"
       style={{
         background: "var(--bg-panel)",
         borderColor: "var(--hairline)",
@@ -144,6 +144,7 @@ export default function TelemetryRibbon({
         >
           <span
             className="mono inline-flex items-center h-[22px] px-2.5 rounded-full text-[10px] font-bold tracking-[0.1em]"
+            title={riskSubtext}
             style={{
               background: riskBg,
               color: riskFg,
@@ -151,9 +152,6 @@ export default function TelemetryRibbon({
             }}
           >
             {summary.risk}
-          </span>
-          <span className="mono hidden xl:inline text-[10.5px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-            {riskSubtext}
           </span>
         </div>
       </div>

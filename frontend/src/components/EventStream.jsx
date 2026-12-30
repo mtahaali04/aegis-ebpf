@@ -215,12 +215,13 @@ function EventStream({
 
   return (
     <section
+      data-tour="event-stream"
       className="flex flex-col min-w-0 min-h-0 overflow-hidden border-b lg:border-b-0 lg:border-r h-[540px] lg:h-auto backdrop-blur-md"
       style={{ background: "var(--bg-panel)", borderColor: "var(--hairline)" }}
     >
       {/* Header + Blast Radius Zone Pills */}
       <div
-        className="flex-none min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap border-b"
+        className="flex-none min-h-[42px] px-4 py-2 flex items-center justify-between gap-2.5 flex-wrap border-b"
         style={{ background: "var(--bg-header)", borderColor: "var(--hairline)" }}
       >
         <div className="inline-flex items-center gap-2">
@@ -252,9 +253,6 @@ function EventStream({
         </div>
 
         <div className="inline-flex items-center gap-1 overflow-x-auto" id="blastRadiusMap" style={{ scrollbarWidth: "none" }}>
-          <span className="text-[9px] font-semibold uppercase tracking-[0.08em] mr-0.5" style={{ color: "var(--text-dim)" }}>
-            Zones
-          </span>
           {zoneStats.map((z) => {
             const isSel = activeZoneFilter === z.zone;
             return (
@@ -298,7 +296,7 @@ function EventStream({
 
       {/* Category Filter Pills + Search */}
       <div
-        className="flex-none px-3 py-1.5 flex items-center justify-between gap-2 border-b"
+        className="flex-none px-4 py-2 flex items-center justify-between gap-2.5 border-b"
         style={{ borderColor: "var(--hairline)" }}
       >
         <div className="flex items-center gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
@@ -351,7 +349,7 @@ function EventStream({
 
       {/* Sticky Column Headers */}
       <div
-        className="mono flex-none grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] border-b"
+        className="mono flex-none grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 px-4 py-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] border-b"
         style={{ background: "var(--bg-well)", borderColor: "var(--hairline)", color: "var(--text-dim)" }}
       >
         <span>Time</span>
@@ -420,7 +418,7 @@ function EventStream({
                       onSelectEventRow(evt);
                     }
                   }}
-                  className="grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 items-center px-3 py-1.5 text-[11.5px] cursor-pointer border-b transition-colors"
+                  className="grid grid-cols-[74px_66px_58px_108px_112px_minmax(0,1fr)] gap-2 items-center px-4 py-2 text-[12px] cursor-pointer border-b transition-colors"
                   style={{
                     borderBottomColor: "var(--hairline)",
                     borderLeft: `2.5px solid ${isSelected ? "var(--accent)" : sev.bar}`,
@@ -530,7 +528,8 @@ function EventStream({
 
       {/* Fitts's Law: Sticky Incident Action Bar + Progressive Disclosure Forensics */}
       <div
-        className="flex-none min-h-[168px] max-h-[216px] flex flex-col border-t overflow-hidden"
+        data-tour="event-forensics"
+        className="flex-none min-h-[176px] max-h-[224px] flex flex-col border-t overflow-hidden"
         style={{
           background: "var(--bg-inspector)",
           borderColor: "var(--hairline-strong)",
@@ -538,7 +537,7 @@ function EventStream({
         }}
       >
         {!selectedEvent ? (
-          <div className="flex flex-col justify-center gap-1 px-3.5 py-4 min-h-[120px] text-[12px]" style={{ color: "var(--text-muted)" }}>
+          <div className="flex flex-col justify-center gap-1.5 px-4 py-5 min-h-[120px] text-[12px]" style={{ color: "var(--text-muted)" }}>
             <span className="text-[10px] font-bold uppercase tracking-[0.1em]" style={{ color: "var(--accent)" }}>
               Event Forensics
             </span>
@@ -548,7 +547,7 @@ function EventStream({
           <>
             {/* Sticky Incident Action Bar */}
             <div
-              className="flex-none sticky top-0 z-10 px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap border-b"
+              className="flex-none sticky top-0 z-10 px-4 py-2.5 flex items-center justify-between gap-2.5 flex-wrap border-b"
               style={{ background: "var(--bg-header)", borderColor: "var(--hairline)" }}
             >
               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -618,7 +617,7 @@ function EventStream({
             </div>
 
             {/* Scrollable Forensic Details */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col gap-1.5">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-2.5 flex flex-col gap-2">
               <div
                 className="mono flex-none shrink-0 px-2.5 py-1.5 rounded text-[11px] font-medium overflow-x-auto whitespace-nowrap"
                 style={{

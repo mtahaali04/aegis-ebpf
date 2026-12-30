@@ -3,6 +3,7 @@ import { Gauge, Loader2, ShieldAlert } from "lucide-react";
 
 export default function KernelTab({
   kernelStatus,
+  hostHealth,
   onUpdateKernelConfig,
   benchmarkResult,
   benchmarkRunning,
@@ -26,7 +27,7 @@ export default function KernelTab({
   const inKernelKills = kernelStatus?.in_kernel_kills ?? rb.in_kernel_kills ?? 0;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-4">
+    <div data-tour="kernel-inspector" className="flex-1 min-h-0 overflow-y-auto p-6 flex flex-col gap-5">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <h2 className="display-font m-0 text-[19px] font-bold tracking-[-0.02em]" style={{ color: "var(--text-primary)" }}>
           eBPF Kernel Inspector
@@ -65,10 +66,25 @@ export default function KernelTab({
             </span>
           )}
           <span
-            className="mono px-2.5 py-1 rounded-full text-[10.5px]"
+            className="mono inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px]"
+            title={
+              hostHealth?.mock && kernelStatus?.host_os
+                ? `Simulated on ${kernelStatus.host_os}`
+                : hostHealth?.label || kernelStatus?.host_os || ""
+            }
             style={{ background: "var(--bg-panel)", border: "1px solid var(--hairline-strong)", color: "var(--text-secondary)" }}
           >
-            {kernelStatus?.host_os || "—"}
+            <span>
+              {hostHealth ? `${hostHealth.distro} Linux ${hostHealth.kernel}` : kernelStatus?.host_os || "—"}
+            </span>
+            {hostHealth?.mock && (
+              <span
+                className="px-1 py-0 rounded text-[8.5px] font-bold"
+                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+              >
+                MOCK
+              </span>
+            )}
           </span>
         </div>
       </div>
@@ -140,36 +156,36 @@ export default function KernelTab({
         </div>
       </section>
 
-      <section className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+      <section className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3.5">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {rb.events_processed ?? 0}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Events processed</div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--sky-text)" }}>
             {eventsFiltered}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-kernel filtered</div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: inKernelBlocks > 0 ? "var(--warn-text)" : "var(--text-primary)" }}>
             {inKernelBlocks}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-kernel blocks</div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: inKernelKills > 0 ? "var(--crit-text)" : "var(--text-primary)" }}>
             {inKernelKills}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>In-kernel kills</div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {utilPct.toFixed(1)}%
           </div>
@@ -187,14 +203,14 @@ export default function KernelTab({
           </div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--emerald-text)" }}>
             {rb.dropped_events ?? 0}
           </div>
           <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>Dropped events</div>
         </div>
 
-        <div className="surface-panel p-3.5 flex flex-col gap-1">
+        <div className="surface-panel p-4 flex flex-col gap-1">
           <div className="display-font tabular-nums text-[24px] font-bold leading-tight" style={{ color: "var(--text-primary)" }}>
             {rb.tracked_count ?? 0}
           </div>

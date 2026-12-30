@@ -56,10 +56,10 @@ html[data-theme="dark"] {
   --bg-cmd-input: #111216;
   --bg-control: #1E2027;
 
-  --hairline: rgba(255, 255, 255, 0.075);
-  --hairline-strong: rgba(255, 255, 255, 0.13);
-  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.30);
+  --hairline: rgba(255, 255, 255, 0.06);
+  --hairline-strong: rgba(255, 255, 255, 0.105);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --panel-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
   --panel-blur: none;
 
   --accent: #F59E0B;
@@ -118,8 +118,8 @@ html[data-theme="light"] {
   --bg-cmd-input: rgba(255, 255, 255, 0.96);
   --bg-control: rgba(255, 255, 255, 0.95);
 
-  --hairline: rgba(148, 163, 184, 0.28);
-  --hairline-strong: rgba(59, 130, 246, 0.26);
+  --hairline: rgba(148, 163, 184, 0.20);
+  --hairline-strong: rgba(59, 130, 246, 0.20);
   --specular: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --panel-shadow: 0 8px 24px rgba(37, 99, 235, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
   --panel-blur: blur(12px);
@@ -233,7 +233,22 @@ html[data-theme="light"] {
   }
 }
 
+@keyframes tourRingPulse {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(1.008); opacity: 0.72; }
+}
+
+.tour-spotlight-ring {
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 0 3px var(--accent-ring), 0 0 24px var(--accent-ring);
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .tour-spotlight-ring {
+    animation: tourRingPulse 2.1s ease-in-out infinite;
+  }
   .border-beam::before {
     animation: beamRotate 3.4s linear infinite;
   }

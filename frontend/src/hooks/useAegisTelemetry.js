@@ -6,7 +6,7 @@ export function useAegisTelemetry() {
   const [, startTransition] = useTransition();
 
   const [theme, setTheme] = useState(() => localStorage.getItem("xray-theme") || "dark");
-  const [activeTab, setActiveTab] = useState("monitor");
+  const [activeTab, setActiveTab] = useState("overview");
   const [analyticsSubtab, setAnalyticsSubtab] = useState("charts");
 
   const [mode, setMode] = useState("mock");
@@ -54,6 +54,7 @@ export function useAegisTelemetry() {
   const [canaryStatus, setCanaryStatus] = useState(null);
   const [watchdogStatus, setWatchdogStatus] = useState(null);
   const [tamperAlert, setTamperAlert] = useState(null);
+  const [hostHealth, setHostHealth] = useState(null);
 
   const [freezeQueue, setFreezeQueue] = useState([]);
   const [activeFreeze, setActiveFreeze] = useState(null);
@@ -109,6 +110,15 @@ export function useAegisTelemetry() {
       }
     } catch {
       // ignore transient error
+    }
+  }, []);
+
+  const refreshHostHealth = useCallback(async () => {
+    try {
+      const data = await apiFetch("/api/host/health");
+      setHostHealth(data);
+    } catch {
+      // ignore transient network error
     }
   }, []);
 
@@ -276,7 +286,7 @@ export function useAegisTelemetry() {
         const data = await apiFetch("/api/canaries/simulate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ syscall, session_id: activeSessionRef.current || "" }),
+          body: JSON.stringify({ syscall, session_id: activeSessionRef.current || "", auto_freeze: autoFreeze }),
         });
         if (data.canaries) setCanaryStatus(data.canaries);
         if (data.session_id) {
@@ -288,6 +298,13 @@ export function useAegisTelemetry() {
               if (prev.some((e) => e.id === data.event.id)) return prev;
               return [...prev, data.event];
             });
+            if (data.event.in_kernel_killed) {
+              setProcessStates((prev) => ({ ...prev, [data.event.pid]: "killed" }));
+              refreshKernelStatus();
+            } else if (data.event.blocked_in_kernel) {
+              setProcessStates((prev) => ({ ...prev, [data.event.pid]: "paused" }));
+              refreshKernelStatus();
+            }
             setSelectedEventId(data.event.id);
             setSelectedPid(data.event.pid);
             setUserPinnedEvent(true);
@@ -302,7 +319,7 @@ export function useAegisTelemetry() {
         return null;
       }
     },
-    [fetchProcessInternals, refreshSessions, showToast, triggerThreatFlash]
+    [autoFreeze, fetchProcessInternals, refreshKernelStatus, refreshSessions, showToast, triggerThreatFlash]
   );
 
   const refreshWatchdog = useCallback(async () => {
@@ -323,10 +340,21 @@ export function useAegisTelemetry() {
         const data = await apiFetch("/api/watchdog/simulate-tamper", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind, session_id: activeSessionRef.current || "" }),
+          body: JSON.stringify({ kind, session_id: activeSessionRef.current || "", auto_freeze: autoFreeze }),
         });
         if (data.watchdog) setWatchdogStatus(data.watchdog);
-        if (data.alert) setTamperAlert(data.alert);
+        if (data.alert) {
+          setTamperAlert(data.alert);
+          if (data.alert.pid) {
+            if (data.alert.in_kernel_killed) {
+              setProcessStates((prev) => ({ ...prev, [data.alert.pid]: "killed" }));
+              refreshKernelStatus();
+            } else if (data.alert.blocked_in_kernel) {
+              setProcessStates((prev) => ({ ...prev, [data.alert.pid]: "paused" }));
+              refreshKernelStatus();
+            }
+          }
+        }
         triggerThreatFlash();
         showToast("CRITICAL: SENSOR TAMPERING detected (T1562.001)!");
         return data;
@@ -335,7 +363,7 @@ export function useAegisTelemetry() {
         return null;
       }
     },
-    [showToast, triggerThreatFlash]
+    [autoFreeze, refreshKernelStatus, showToast, triggerThreatFlash]
   );
 
   const acknowledgeTamper = useCallback(async () => {
@@ -480,7 +508,17 @@ export function useAegisTelemetry() {
         let changed = false;
         const copy = { ...prev };
         for (const e of relevant) {
-          if (!copy[e.pid]) {
+          if (e.in_kernel_killed || e.block_method === "SIGKILL") {
+            if (copy[e.pid] !== "killed") {
+              copy[e.pid] = "killed";
+              changed = true;
+            }
+          } else if (e.blocked_in_kernel || e.block_method === "SIGSTOP") {
+            if (copy[e.pid] !== "killed" && copy[e.pid] !== "paused") {
+              copy[e.pid] = "paused";
+              changed = true;
+            }
+          } else if (!copy[e.pid]) {
             copy[e.pid] = "running";
             changed = true;
           }
@@ -560,6 +598,8 @@ export function useAegisTelemetry() {
     refreshActiveBaseline();
     refreshCanaries();
     refreshWatchdog();
+    refreshHostHealth();
+    const hostTimer = setInterval(refreshHostHealth, 5000);
 
     const socket = io({ transports: ["websocket", "polling"] });
     socketRef.current = socket;
@@ -615,6 +655,7 @@ export function useAegisTelemetry() {
     });
 
     return () => {
+      clearInterval(hostTimer);
       clearTimeout(flushTimerRef.current);
       clearInterval(pollTimerRef.current);
       clearInterval(replayTimerRef.current);
@@ -629,6 +670,7 @@ export function useAegisTelemetry() {
     flushIncomingEvents,
     refreshCanaries,
     refreshHealth,
+    refreshHostHealth,
     refreshKernelStatus,
     refreshRules,
     refreshSessions,
@@ -1049,6 +1091,12 @@ export function useAegisTelemetry() {
   const switchTab = useCallback(
     (tabName) => {
       setActiveTab(tabName);
+      if (tabName === "overview") {
+        refreshKernelStatus();
+        refreshCanaries();
+        refreshWatchdog();
+        refreshHostHealth();
+      }
       if (tabName === "rules") {
         refreshRules();
         refreshCanaries();
@@ -1060,7 +1108,7 @@ export function useAegisTelemetry() {
       }
       if (tabName === "analytics" && analyticsSubtab === "diff") runQuickDiff();
     },
-    [analyticsSubtab, refreshCanaries, refreshKernelStatus, refreshRules, refreshWatchdog, runQuickDiff]
+    [analyticsSubtab, refreshCanaries, refreshHostHealth, refreshKernelStatus, refreshRules, refreshWatchdog, runQuickDiff]
   );
 
   const displayedEvents = useMemo(
@@ -1069,16 +1117,22 @@ export function useAegisTelemetry() {
   );
 
   const effectiveProcessStates = useMemo(() => {
-    if (replayIndex === null) return processStates;
     const derived = {};
     for (const e of displayedEvents) {
       const pid = Number(e.pid);
       if (!pid) continue;
-      if (e.in_kernel_killed) derived[pid] = "killed";
-      else if (e.blocked_in_kernel && derived[pid] !== "killed") derived[pid] = "paused";
+      if (e.in_kernel_killed || e.block_method === "SIGKILL") derived[pid] = "killed";
+      else if ((e.blocked_in_kernel || e.block_method === "SIGSTOP") && derived[pid] !== "killed") derived[pid] = "paused";
       else if (!derived[pid]) derived[pid] = "running";
     }
-    return derived;
+    if (replayIndex !== null) return derived;
+    const merged = { ...derived };
+    for (const [k, v] of Object.entries(processStates)) {
+      const st = String(v || "").toLowerCase();
+      if (merged[k] === "killed" && st === "running") continue;
+      merged[k] = st || merged[k] || "running";
+    }
+    return merged;
   }, [displayedEvents, processStates, replayIndex]);
 
   const effectivePcbData = useMemo(() => {
@@ -1187,6 +1241,7 @@ export function useAegisTelemetry() {
     benchmarkResult, benchmarkRunning, runBenchmark,
     canaryStatus, refreshCanaries, toggleCanaries, simulateCanaryTrip,
     watchdogStatus, tamperAlert, refreshWatchdog, simulateTamper, acknowledgeTamper,
+    hostHealth,
     diffData, runQuickDiff, runCustomDiff,
     webhookConfig, refreshWebhookConfig, saveWebhookConfig, sendTestWebhook,
     activeBaseline, generatedProfile, generateBaselineProfile, applyBaselineProfile,

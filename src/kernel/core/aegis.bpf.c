@@ -99,6 +99,20 @@ struct {
     __type(value, struct aegis_path_buf);
 } path_scratch SEC(".maps");
 
+/* Per-PID rapid unlinkat burst state (ransomware wipe detection in kernel) */
+struct aegis_unlink_state {
+    __u64 window_start_ns;
+    __u32 count;
+    __u32 pad;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u32);
+    __type(value, struct aegis_unlink_state);
+} unlink_burst SEC(".maps");
+
 /* Per-CPU key scratch buffer for blocked_targets hash lookups */
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -256,6 +270,8 @@ static __always_inline int is_blocked_target(const char *path)
     if (contains_token(path, "/.ssh/id_rsa", 12))
         return 1;
     if (contains_token(path, "/.env", 5))
+        return 1;
+    if (contains_token(path, ".kdbx", 5))
         return 1;
     return 0;
 }
@@ -490,7 +506,26 @@ int aegis_enter_unlinkat(struct trace_event_raw_sys_enter *ctx)
     __u8 blocked = 0;
     __u8 killed = 0;
     __u8 method = AEGIS_BLOCK_NONE;
-    if (cfg && is_blocked_target(pb->buf)) {
+
+    /* Per-PID sliding 5s unlinkat burst counter (triggers enforcement at >=3 rapid deletes) */
+    __u8 burst_hit = 0;
+    __u64 now_ns = bpf_ktime_get_ns();
+    struct aegis_unlink_state *ust = bpf_map_lookup_elem(&unlink_burst, &pid);
+    if (!ust) {
+        struct aegis_unlink_state init = { .window_start_ns = now_ns, .count = 1, .pad = 0 };
+        bpf_map_update_elem(&unlink_burst, &pid, &init, BPF_ANY);
+    } else {
+        if ((now_ns - ust->window_start_ns) > 5000000000ULL) {
+            ust->window_start_ns = now_ns;
+            ust->count = 1;
+        } else {
+            ust->count += 1;
+        }
+        if (ust->count >= 3)
+            burst_hit = 1;
+    }
+
+    if (cfg && (is_blocked_target(pb->buf) || burst_hit)) {
         if (cfg->in_kernel_kill) {
             bpf_send_signal(SIGKILL);
             stat_inc_kill();

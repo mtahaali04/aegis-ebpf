@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { useAegisTelemetry } from "./hooks/useAegisTelemetry";
 import NavRail from "./components/NavRail";
@@ -10,12 +10,25 @@ import FlightRecorder from "./components/FlightRecorder";
 import AnalyticsTab from "./components/AnalyticsTab";
 import RulesTab from "./components/RulesTab";
 import KernelTab from "./components/KernelTab";
+import OverviewTab from "./components/OverviewTab";
 import FreezeModal from "./components/FreezeModal";
 import TriageDrawer from "./components/TriageDrawer";
+import GuidedTour from "./components/GuidedTour";
 import { matchesEventFilters, selectBestEvent } from "./lib/telemetry";
 
 export default function App() {
   const t = useAegisTelemetry();
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+
+  const startTour = useCallback(() => {
+    setTourStep(0);
+    setTourOpen(true);
+  }, []);
+
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+  }, []);
 
   const applyFilterFocus = useCallback(
     (nextFilters, pin) => {
@@ -159,6 +172,21 @@ export default function App() {
     [applyFilterFocus, t]
   );
 
+  const inspectThreatInMonitor = useCallback(
+    ({ event = null, pid = null, openReplay = false } = {}) => {
+      t.switchTab("monitor");
+      if (event) {
+        t.selectEventRow(event);
+      } else if (pid != null) {
+        handleClickProcessNode(Number(pid));
+      }
+      if (openReplay && t.events.length > 0) {
+        t.scrubToIndex(Math.max(1, t.events.length - 1));
+      }
+    },
+    [handleClickProcessNode, t]
+  );
+
   const enabledRulesCount = t.rules.filter((r) => r.enabled).length;
 
   return (
@@ -198,6 +226,8 @@ export default function App() {
             autoFreeze={t.autoFreeze}
             onToggleAutoFreeze={t.updateAutoFreeze}
             canaryArmed={Boolean(t.canaryStatus?.armed)}
+            hostHealth={t.hostHealth}
+            onStartTour={startTour}
           />
 
           <AnimatePresence initial={false}>
@@ -221,7 +251,7 @@ export default function App() {
                     T1562.001
                   </span>
                   <span className="truncate">
-                    {(t.tamperAlert || t.watchdogStatus?.latest_alert)?.reason || "Unauthorized modification or probe detected."}
+                    {String((t.tamperAlert || t.watchdogStatus?.latest_alert)?.reason || "Unauthorized modification or probe detected.").replace(/^CRITICAL:\s*SENSOR TAMPERING\s*[—-]\s*/i, "")}
                   </span>
                 </div>
                 <button
@@ -241,6 +271,35 @@ export default function App() {
           </AnimatePresence>
 
           <AnimatePresence mode="wait" initial={false}>
+          {t.activeTab === "overview" && (
+            <motion.div
+              key="tab-overview"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <OverviewTab
+                events={t.events}
+                summary={t.summary}
+                activeSessionId={t.activeSessionId}
+                profile={t.profile}
+                mode={t.mode}
+                hostHealth={t.hostHealth}
+                kernelStatus={t.kernelStatus}
+                benchmarkResult={t.benchmarkResult}
+                canaryStatus={t.canaryStatus}
+                watchdogStatus={t.watchdogStatus}
+                tamperAlert={t.tamperAlert}
+                onUpdateKernelConfig={t.updateKernelConfig}
+                onToggleCanaries={t.toggleCanaries}
+                onOpenMonitor={inspectThreatInMonitor}
+                onSwitchTab={t.switchTab}
+              />
+            </motion.div>
+          )}
+
           {t.activeTab === "monitor" && (
             <motion.div
               key="tab-monitor"
@@ -346,10 +405,6 @@ export default function App() {
                 diffData={t.diffData}
                 onRunQuickDiff={t.runQuickDiff}
                 onRunCustomDiff={t.runCustomDiff}
-                activeBaseline={t.activeBaseline}
-                generatedProfile={t.generatedProfile}
-                onGenerateBaseline={t.generateBaselineProfile}
-                onApplyBaseline={t.applyBaselineProfile}
                 theme={t.theme}
               />
             </motion.div>
@@ -397,6 +452,7 @@ export default function App() {
             >
               <KernelTab
                 kernelStatus={t.kernelStatus}
+                hostHealth={t.hostHealth}
                 onUpdateKernelConfig={t.updateKernelConfig}
                 benchmarkResult={t.benchmarkResult}
                 benchmarkRunning={t.benchmarkRunning}
@@ -421,6 +477,15 @@ export default function App() {
         triageState={t.triageState}
         onClose={t.closeTriage}
         onApplyRuleYaml={t.applyRecommendedRuleYaml}
+      />
+
+      <GuidedTour
+        open={tourOpen}
+        stepIndex={tourStep}
+        onStepChange={setTourStep}
+        onClose={closeTour}
+        activeTab={t.activeTab}
+        onSwitchTab={t.switchTab}
       />
 
       <AnimatePresence>

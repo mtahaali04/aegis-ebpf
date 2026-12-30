@@ -211,6 +211,48 @@ def test_watchdog_api_simulate_and_ack(tmp_path: Path) -> None:
     assert ack.get_json()["watchdog"]["tamper_detected"] is False
 
 
+def test_watchdog_tamper_honors_sigkill_and_autofreeze(tmp_path: Path) -> None:
+    rules_copy = _copy_rules(tmp_path)
+    app, _ = create_app(db_path=tmp_path / "phase4_wd_contain.db", mock_mode=True, rules_path=rules_copy)
+    client = app.test_client()
+    controller = app.extensions["xray_controller"]
+    wd: SensorWatchdog = app.extensions["xray_watchdog"]
+
+    # Mock Mode exposes clean Linux path instead of local Windows path
+    assert wd.display_rules_path == "/etc/aegis/rules.yaml"
+    assert client.get("/api/watchdog/status").get_json()["rules_path"] == "/etc/aegis/rules.yaml"
+
+    # openat with write flags targeting rules.yaml is flagged directly
+    assert wd.check_event_for_tamper({
+        "pid": 5555,
+        "comm": "sed",
+        "syscall": "openat",
+        "target": "/etc/aegis/rules.yaml",
+        "details": {"flags": "O_WRONLY|O_TRUNC"},
+    }) is not None
+
+    # Auto-Freeze (with in_kernel_kill OFF) freezes offending PID (SIGSTOP)
+    sim_freeze = client.post("/api/watchdog/simulate-tamper", json={"kind": "rules_yaml", "auto_freeze": True})
+    assert sim_freeze.status_code == 200
+    f_alert = sim_freeze.get_json()["alert"]
+    assert f_alert["target"] == "/etc/aegis/rules.yaml"
+    assert f_alert["blocked_in_kernel"] is True
+    assert f_alert["block_method"] == "SIGSTOP"
+    assert controller.get_state(int(f_alert["pid"])) == "paused"
+
+    # In-Kernel Kill ON kills offending PID (SIGKILL) and increments in_kernel_kills
+    assert client.post("/api/kernel/config", json={"in_kernel_kill": True}).status_code == 200
+    sim_kill = client.post("/api/watchdog/simulate-tamper", json={"kind": "rules_yaml"})
+    assert sim_kill.status_code == 200
+    k_alert = sim_kill.get_json()["alert"]
+    assert k_alert["in_kernel_killed"] is True
+    assert k_alert["blocked_in_kernel"] is True
+    assert k_alert["block_method"] == "SIGKILL"
+    assert controller.get_state(int(k_alert["pid"])) == "killed"
+    st = client.get("/api/kernel/status").get_json()
+    assert st["in_kernel_kills"] >= 1
+
+
 def test_live_topology_header_has_no_duplicate_containment_buttons() -> None:
     topo_src = (ROOT_DIR / "frontend" / "src" / "components" / "LiveTopology.jsx").read_text(encoding="utf-8")
     assert "onControlProcess" not in topo_src

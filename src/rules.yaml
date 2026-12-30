@@ -20,6 +20,7 @@ profiles:
         - ".aws/credentials"
         - ".kube/config"
         - ".gnupg"
+        - ".kdbx"
       warning:
         - "/etc/"
         - "/var/log/"
@@ -59,6 +60,7 @@ profiles:
         - ".aws/credentials"
         - ".kube/config"
         - ".gnupg"
+        - ".kdbx"
       warning:
         - "/etc/"
         - ".config/"
@@ -94,6 +96,7 @@ profiles:
         - ".aws/credentials"
         - ".kube/config"
         - ".gnupg"
+        - ".kdbx"
         - "Documents/"
         - "Desktop/"
       warning:

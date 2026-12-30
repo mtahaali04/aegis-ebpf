@@ -37,8 +37,11 @@ class SensorWatchdog:
         rules_path: str | Path,
         aegis_pid: int | None = None,
         on_tamper: Callable[[dict[str, Any]], None] | None = None,
+        mock_mode: bool = False,
     ) -> None:
         self.rules_path = Path(rules_path)
+        self.mock_mode = bool(mock_mode)
+        self.display_rules_path = "/etc/aegis/rules.yaml" if self.mock_mode else str(self.rules_path)
         self.aegis_pid = int(aegis_pid if aegis_pid is not None else os.getpid())
         self.on_tamper = on_tamper
 
@@ -87,11 +90,18 @@ class SensorWatchdog:
             self.on_tamper(dict(alert))
         return alert
 
+    def update_latest_alert(self, updated: dict[str, Any]) -> None:
+        """Update the most recent recorded alert with containment metadata."""
+        with self._lock:
+            if self._alerts:
+                self._alerts[-1] = {**self._alerts[-1], **updated}
+
     def check_rules_integrity(self) -> dict[str, Any] | None:
         """Verify rules.yaml mtime and SHA-256; emit CRITICAL tamper alert on mismatch."""
         with self._lock:
             expected = self._expected_hash
             last_mtime = self._last_mtime_ns
+            disp_path = self.display_rules_path
             if not self.rules_path.is_file():
                 if not expected:
                     return None
@@ -105,14 +115,14 @@ class SensorWatchdog:
                     "comm": "external",
                     "category": "delete",
                     "syscall": "unlinkat",
-                    "target": str(self.rules_path),
+                    "target": disp_path,
                     "severity": "CRITICAL",
                     "risk_score": 100,
                     "sensor_tamper": True,
                     "rule_matched": "sensor_tamper_rules_modified",
                     "mitre_tag": TAMPER_MITRE,
                     "reason": "CRITICAL: SENSOR TAMPERING — rules.yaml was deleted outside AEGIS",
-                    "raw_call": f'sha256_verify("{self.rules_path}") -> MISSING',
+                    "raw_call": f'sha256_verify("{disp_path}") -> MISSING',
                     "details": {"expected_sha256": expected, "actual_sha256": ""},
                 }
             else:
@@ -133,14 +143,14 @@ class SensorWatchdog:
                     "comm": "external",
                     "category": "file",
                     "syscall": "openat",
-                    "target": str(self.rules_path),
+                    "target": disp_path,
                     "severity": "CRITICAL",
                     "risk_score": 100,
                     "sensor_tamper": True,
                     "rule_matched": "sensor_tamper_rules_modified",
                     "mitre_tag": TAMPER_MITRE,
                     "reason": "CRITICAL: SENSOR TAMPERING — Unauthorized runtime modification to rules.yaml (SHA-256 mismatch)",
-                    "raw_call": f'sha256_verify("{self.rules_path}") -> MISMATCH',
+                    "raw_call": f'sha256_verify("{disp_path}") -> MISMATCH',
                     "details": {"expected_sha256": expected, "actual_sha256": actual},
                 }
 
@@ -191,13 +201,22 @@ class SensorWatchdog:
                     "reason": f"CRITICAL: SENSOR TAMPERING — Unauthorized {syscall} targeting protected sensor PID {tgt_pid}",
                 }
 
-        # 3. Deletion of rules.yaml
-        if syscall == "unlinkat" and target.lower().endswith(self.rules_path.name.lower()):
+        # 3. Deletion or write-open of rules.yaml
+        rules_name = self.rules_path.name.lower()
+        if syscall == "unlinkat" and target.lower().endswith(rules_name):
             return {
                 "rule_matched": "sensor_tamper_rules_modified",
                 "mitre_tag": TAMPER_MITRE,
                 "reason": f"CRITICAL: SENSOR TAMPERING — Deletion attempt on policy file '{target}'",
             }
+        if syscall == "openat" and target.lower().endswith(rules_name):
+            flags_str = str(details.get("flags", "")).upper()
+            if any(f in flags_str for f in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")):
+                return {
+                    "rule_matched": "sensor_tamper_rules_modified",
+                    "mitre_tag": TAMPER_MITRE,
+                    "reason": f"CRITICAL: SENSOR TAMPERING — Unauthorized write attempt on policy file '{target}'",
+                }
 
         return None
 
@@ -235,6 +254,7 @@ class SensorWatchdog:
         else:
             with self._lock:
                 expected = self._expected_hash
+                disp_path = self.display_rules_path
             event = {
                 "timestamp": now_iso,
                 "timestamp_ms": now_ms,
@@ -243,14 +263,14 @@ class SensorWatchdog:
                 "comm": comm,
                 "category": "file",
                 "syscall": "openat",
-                "target": str(self.rules_path),
+                "target": disp_path,
                 "severity": "CRITICAL",
                 "risk_score": 100,
                 "sensor_tamper": True,
                 "rule_matched": "sensor_tamper_rules_modified",
                 "mitre_tag": TAMPER_MITRE,
                 "reason": "CRITICAL: SENSOR TAMPERING — Simulated unauthorized runtime modification to rules.yaml (SHA-256 mismatch)",
-                "raw_call": f'sha256_verify("{self.rules_path}") -> MISMATCH',
+                "raw_call": f'sha256_verify("{disp_path}") -> MISMATCH',
                 "details": {"simulated": True, "kind": "rules_yaml", "expected_sha256": expected},
             }
 
@@ -291,7 +311,7 @@ class SensorWatchdog:
                 "active": True,
                 "aegis_pid": self.aegis_pid,
                 "agent_pids": sorted(self._agent_pids),
-                "rules_path": str(self.rules_path),
+                "rules_path": self.display_rules_path,
                 "rules_sha256": self._expected_hash,
                 "tamper_detected": self._tamper_detected,
                 "tamper_count": self._tamper_count,

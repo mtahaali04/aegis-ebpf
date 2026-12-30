@@ -35,6 +35,7 @@ export default function FlightRecorder({
 
   return (
     <footer
+      data-tour="flight-recorder"
       className="flex-none z-12 border-t"
       style={{
         background: "var(--bg-header)",
@@ -83,7 +84,7 @@ export default function FlightRecorder({
         )}
       </AnimatePresence>
 
-      <div className="flex items-center gap-3.5 px-3.5 py-1.5 min-h-[50px]">
+      <div className="flex items-center gap-4 px-4 py-2 min-h-[54px]">
         <div className="flex items-center gap-2 shrink-0">
           <div className="inline-flex items-center gap-1" role="group" aria-label="Time-travel replay controls">
             <button

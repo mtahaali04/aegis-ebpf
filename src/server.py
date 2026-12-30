@@ -30,6 +30,7 @@ from src.db import (
     get_clean_calculator_baseline,
     get_infected_calculator_preset,
 )
+from src.host_health import HostHealthMonitor
 from src.rules import RuleStore, generate_baseline_profile
 from src.triage import TriageAnalyzer
 from src.watchdog import SensorWatchdog
@@ -72,6 +73,7 @@ def create_app(
     rule_store = RuleStore(rules_path=rules_path)
     webhook_dispatcher = WebhookDispatcher()
     triage_analyzer = TriageAnalyzer()
+    host_health = HostHealthMonitor()
     canary_manager = CanaryManager()
     rule_store.set_canary_manager(canary_manager)
 
@@ -95,10 +97,6 @@ def create_app(
             alert_event = stored_alert
         socketio.emit("sensor_tamper", {"alert": alert_event, "watchdog": watchdog.get_status()})
 
-    watchdog = SensorWatchdog(rules_path=rule_store.rules_path, on_tamper=_on_sensor_tamper)
-    rule_store.set_watchdog(watchdog)
-    rule_store.set_on_persist(watchdog.refresh_rules_hash)
-
     ebpf_ok, ebpf_reason = is_ebpf_available()
     force_mock = True if mock_mode is True else (False if mock_mode is False else (not ebpf_ok))
     active_engine, engine_reason = detect_engine(mock=force_mock)
@@ -109,6 +107,14 @@ def create_app(
         else (engine_reason if active_mode == "ebpf" else ebpf_reason)
     )
 
+    watchdog = SensorWatchdog(
+        rules_path=rule_store.rules_path,
+        on_tamper=_on_sensor_tamper,
+        mock_mode=(active_mode == "mock"),
+    )
+    rule_store.set_watchdog(watchdog)
+    rule_store.set_on_persist(watchdog.refresh_rules_hash)
+
     state_lock = threading.RLock()
     collectors: dict[str, EventCollector] = {}
     kernel_state: dict[str, Any] = {
@@ -117,6 +123,7 @@ def create_app(
         "filtering_enabled": True,
         "in_kernel_blocking": False,
         "in_kernel_kill": False,
+        "auto_freeze": False,
         "events_filtered": 0,
         "in_kernel_blocks": 0,
         "in_kernel_kills": 0,
@@ -137,6 +144,7 @@ def create_app(
     app.extensions["xray_triage"] = triage_analyzer
     app.extensions["xray_canary"] = canary_manager
     app.extensions["xray_watchdog"] = watchdog
+    app.extensions["xray_host_health"] = host_health
     app.extensions["xray_mode"] = active_mode
     app.extensions["xray_engine"] = active_engine
 
@@ -234,6 +242,28 @@ def create_app(
         if stored.get("sensor_tamper"):
             watchdog.record_tamper_event(stored, notify=False)
             socketio.emit("sensor_tamper", {"alert": stored, "watchdog": watchdog.get_status()})
+        if stored.get("in_kernel_killed"):
+            socketio.emit(
+                "process_state",
+                {
+                    "session_id": session_id,
+                    "pid": int(stored.get("pid", 0)),
+                    "state": "killed",
+                    "signal": "SIGKILL",
+                    "reason": "in_kernel_kill",
+                },
+            )
+        elif stored.get("blocked_in_kernel"):
+            socketio.emit(
+                "process_state",
+                {
+                    "session_id": session_id,
+                    "pid": int(stored.get("pid", 0)),
+                    "state": "paused",
+                    "signal": str(stored.get("block_method") or "SIGSTOP"),
+                    "reason": "in_kernel_block",
+                },
+            )
         if str(stored.get("severity", "")).upper() == "CRITICAL":
             webhook_dispatcher.dispatch_async(stored, containment="MONITORED")
         socketio.emit(
@@ -295,9 +325,16 @@ def create_app(
         )
 
     # ── Static Frontend (Compiled React SPA) ────────────────────────────────
+    def _serve_spa_index() -> Response:
+        resp = send_from_directory(str(static_dir), "index.html")
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+        return resp
+
     @app.get("/")
     def index() -> Response:
-        return send_from_directory(str(static_dir), "index.html")
+        return _serve_spa_index()
 
     @app.get("/<path:asset_path>")
     def spa_assets(asset_path: str) -> Any:
@@ -306,7 +343,7 @@ def create_app(
         candidate = static_dir / asset_path
         if candidate.is_file():
             return send_from_directory(str(static_dir), asset_path)
-        return send_from_directory(str(static_dir), "index.html")
+        return _serve_spa_index()
 
     # ── REST API: Core & Scenarios ──────────────────────────────────────────
     @app.get("/api/health")
@@ -324,6 +361,12 @@ def create_app(
                 "active_sessions": active_sessions,
             }
         )
+
+    @app.get("/api/host/health")
+    def api_host_health() -> Response:
+        with state_lock:
+            active_count = len(collectors)
+        return jsonify(host_health.snapshot(mode=active_mode, active_sessions=active_count))
 
     @app.get("/api/profiles")
     def api_profiles() -> Response:
@@ -762,6 +805,7 @@ def create_app(
         with state_lock:
             kill_on = bool(kernel_state["in_kernel_kill"])
             blk_on = bool(kernel_state["in_kernel_blocking"])
+            auto_freeze_on = bool(payload.get("auto_freeze", kernel_state.get("auto_freeze", False)))
 
         if kill_on:
             raw_evt["in_kernel_killed"] = True
@@ -769,7 +813,7 @@ def create_app(
             raw_evt["block_method"] = "SIGKILL"
             _on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
             controller.kill(sim_pid)
-        elif blk_on:
+        elif blk_on or auto_freeze_on:
             raw_evt["blocked_in_kernel"] = True
             raw_evt["block_method"] = "SIGSTOP"
             _on_kernel_stats({"delta_blocks": 1})
@@ -780,6 +824,8 @@ def create_app(
         _on_event(sid, evaluated)
         stored_list = db.get_events(sid)
         stored_evt = stored_list[-1] if stored_list else evaluated
+        if not kill_on and auto_freeze_on:
+            _on_freeze(sid, stored_evt)
         return jsonify({"ok": True, "session_id": sid, "event": stored_evt, "canaries": canary_manager.get_status()}), 200
 
     # ── REST API: Sensor Self-Protection Watchdog ───────────────────────────
@@ -793,6 +839,9 @@ def create_app(
         payload = request.get_json(silent=True) or {}
         kind = str(payload.get("kind") or "rules_yaml").strip().lower()
         alert = watchdog.simulate_tamper(kind=kind)
+        sim_pid = int(alert.get("pid") or 49152)
+        controller.register(sim_pid, mock=True)
+
         req_sid = str(payload.get("session_id") or "").strip()
         target_sid = None
         if req_sid and db.get_session(req_sid):
@@ -802,6 +851,29 @@ def create_app(
                 last_sid = kernel_state.get("last_session_id")
             if last_sid and db.get_session(str(last_sid)):
                 target_sid = str(last_sid)
+
+        with state_lock:
+            kill_on = bool(kernel_state["in_kernel_kill"])
+            blk_on = bool(kernel_state["in_kernel_blocking"])
+            auto_freeze_on = bool(payload.get("auto_freeze", kernel_state.get("auto_freeze", False)))
+
+        proc_state_msg = None
+        if kill_on:
+            alert["in_kernel_killed"] = True
+            alert["blocked_in_kernel"] = True
+            alert["block_method"] = "SIGKILL"
+            _on_kernel_stats({"delta_kills": 1, "delta_blocks": 1})
+            controller.kill(sim_pid)
+            proc_state_msg = {"session_id": target_sid, "pid": sim_pid, "state": "killed", "signal": "SIGKILL", "reason": "in_kernel_kill"}
+        elif blk_on or auto_freeze_on:
+            alert["blocked_in_kernel"] = True
+            alert["block_method"] = "SIGSTOP"
+            _on_kernel_stats({"delta_blocks": 1})
+            controller.pause(sim_pid)
+            proc_state_msg = {"session_id": target_sid, "pid": sim_pid, "state": "paused", "signal": "SIGSTOP", "reason": "auto_freeze"}
+
+        watchdog.update_latest_alert(alert)
+
         if target_sid:
             stored = db.add_event(target_sid, alert)
             summary = db.get_session_summary(target_sid)
@@ -816,6 +888,10 @@ def create_app(
                 },
             )
             alert = stored
+        if proc_state_msg:
+            socketio.emit("process_state", proc_state_msg)
+        if not kill_on and auto_freeze_on:
+            _on_freeze(str(target_sid or ""), alert)
         webhook_dispatcher.dispatch_async(alert, containment="SENSOR SELF-PROTECTION", force=True)
         status = watchdog.get_status()
         socketio.emit("sensor_tamper", {"alert": alert, "watchdog": status})
@@ -884,6 +960,7 @@ def create_app(
         session_id = session["id"]
 
         with state_lock:
+            kernel_state["auto_freeze"] = auto_freeze
             flt_now = bool(kernel_state["filtering_enabled"])
             blk_now = bool(kernel_state["in_kernel_blocking"])
             kill_now = bool(kernel_state["in_kernel_kill"])
@@ -1000,6 +1077,7 @@ def create_app(
         if not session:
             return jsonify({"error": "Session not found"}), 404
         with state_lock:
+            kernel_state["auto_freeze"] = enabled
             collector = collectors.get(session_id)
         if collector:
             collector.set_auto_freeze(enabled)
